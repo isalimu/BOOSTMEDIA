@@ -139,10 +139,11 @@ function hydrateUserIdentity(payload) {
   }
 }
 
-async function apiRequest(path, options = {}, { includeAuth = true } = {}) {
+async function apiRequest(path, options = {}, { includeAuth = true, tokenOverride = "" } = {}) {
   const headers = { "Content-Type": "application/json" };
-  if (includeAuth && accessToken.value) {
-    headers.Authorization = `Bearer ${accessToken.value}`;
+  const effectiveToken = tokenOverride || accessToken.value;
+  if (includeAuth && effectiveToken) {
+    headers.Authorization = `Bearer ${effectiveToken}`;
   }
 
   const response = await fetch(`${API_BASE}${path}`, {
@@ -194,8 +195,7 @@ async function resetSessionState(message = "") {
   if (message) {
     errorMsg.value = message;
   }
-  await nextTick();
-  renderGoogleButtonOnly();
+  await initGoogleSignIn();
 }
 
 async function handleGoogleCredentialResponse(response) {
@@ -216,12 +216,13 @@ async function handleGoogleCredentialResponse(response) {
       { includeAuth: false }
     );
 
-    if (!data.access) {
+    const token = data.access || data.access_token || "";
+    if (!token) {
       throw new Error("Token haikupatikana kutoka kwenye server.");
     }
 
-    accessToken.value = data.access;
-    localStorage.setItem("access_token", data.access);
+    accessToken.value = token;
+    localStorage.setItem("access_token", token);
     if (data.refresh) {
       localStorage.setItem("refresh_token", data.refresh);
     }
@@ -230,9 +231,9 @@ async function handleGoogleCredentialResponse(response) {
     }
 
     activeTab.value = "dashboard";
-    await loadAllPanelData();
+    await loadAllPanelData(token);
   } catch (err) {
-    errorMsg.value = err.message || "Imeshindikana kuthibitisha Google login.";
+    await resetSessionState(err.message || "Imeshindikana kuthibitisha Google login.");
   } finally {
     loading.value = false;
   }
@@ -256,7 +257,7 @@ function renderGoogleButtonOnly() {
   });
 }
 
-async function initGoogleSignIn(retries = 10) {
+async function initGoogleSignIn(retries = 12) {
   await nextTick();
   if (window.google?.accounts?.id && googleButtonEl.value) {
     renderGoogleButtonOnly();
@@ -267,8 +268,8 @@ async function initGoogleSignIn(retries = 10) {
   }
 }
 
-async function loadProfile() {
-  const data = await apiRequest("/auth/me/");
+async function loadProfile(tokenOverride = "") {
+  const data = await apiRequest("/auth/me/", {}, { includeAuth: true, tokenOverride });
   hydrateUserIdentity(data);
 }
 
@@ -280,31 +281,31 @@ async function loadServices() {
   }
 }
 
-async function loadOrders() {
-  const data = await apiRequest("/orders/");
+async function loadOrders(tokenOverride = "") {
+  const data = await apiRequest("/orders/", {}, { includeAuth: true, tokenOverride });
   orders.value = Array.isArray(data) ? data : data.results || [];
 }
 
-async function loadWalletHistory() {
-  const data = await apiRequest("/wallet/transactions/");
+async function loadWalletHistory(tokenOverride = "") {
+  const data = await apiRequest("/wallet/transactions/", {}, { includeAuth: true, tokenOverride });
   walletHistory.value = Array.isArray(data) ? data : data.results || [];
 }
 
-async function loadAllPanelData() {
+async function loadAllPanelData(tokenOverride = "") {
   loading.value = true;
   clearAlerts();
   try {
     await loadServices();
-    if (!accessToken.value) {
+    const activeAuthToken = tokenOverride || accessToken.value;
+    if (!activeAuthToken) {
       await initGoogleSignIn();
       return;
     }
 
-    await loadProfile();
-    await Promise.all([loadOrders(), loadWalletHistory()]);
+    await loadProfile(activeAuthToken);
+    await Promise.all([loadOrders(activeAuthToken), loadWalletHistory(activeAuthToken)]);
   } catch (err) {
-    const rawMsg = String(err?.message || "").toLowerCase();
-    if (err?.status === 401 || rawMsg.includes("token") || rawMsg.includes("authentication")) {
+    if (err?.status === 401) {
       await resetSessionState("Session imeisha au token si sahihi. Ingia tena.");
       return;
     }

@@ -40,6 +40,8 @@ INSTALLED_APPS = [
     'panel',
 ]
 
+AUTH_USER_MODEL = 'panel.User'
+
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',

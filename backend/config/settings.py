@@ -2,13 +2,8 @@ import os
 from pathlib import Path
 from dotenv import load_dotenv
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
-
 load_dotenv(BASE_DIR / '.env')
-
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
 SECRET_KEY = os.getenv(
     'SECRET_KEY',
@@ -24,13 +19,13 @@ ALLOWED_HOSTS = [
     h.strip()
     for h in os.getenv(
         'ALLOWED_HOSTS',
-        os.getenv('DJANGO_ALLOWED_HOSTS', 'boostmediatz.online,www.boostmediatz.online,162.243.190.66,127.0.0.1,localhost'),
+        os.getenv(
+            'DJANGO_ALLOWED_HOSTS',
+            'boostmediatz.online,www.boostmediatz.online,162.243.190.66,127.0.0.1,localhost',
+        ),
     ).split(',')
     if h.strip()
 ]
-
-
-# Application definition
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -39,11 +34,9 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    # Third-party apps
     'corsheaders',
     'rest_framework',
     'rest_framework_simplejwt',
-    # Local apps
     'panel',
 ]
 
@@ -77,10 +70,6 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'config.wsgi.application'
 
-
-# Database
-# https://docs.djangoproject.com/en/6.1/ref/settings/#databases
-
 if os.getenv('DB_NAME'):
     DATABASES = {
         'default': {
@@ -100,19 +89,12 @@ else:
         }
     }
 
-# Kama unatumia custom User model ndani ya panel, weka mfano:
-# AUTH_USER_MODEL = 'panel.User'
-
-
-# REST Framework & JWT
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ),
 }
 
-
-# CORS & CSRF configuration for production domain and Vite frontend
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
@@ -131,12 +113,14 @@ CSRF_TRUSTED_ORIGINS = [
     if origin.strip()
 ]
 
-# Google Sign-In
+# Google Sign-In & Cross-Origin Opener Policy
 GOOGLE_CLIENT_ID = os.getenv('GOOGLE_CLIENT_ID', '').strip()
+SECURE_CROSS_ORIGIN_OPENER_POLICY = 'same-origin-allow-popups'
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
 
-
-# Password validation
-# https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
+if not DEBUG:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
 
 AUTH_PASSWORD_VALIDATORS = [
     {
@@ -153,28 +137,13 @@ AUTH_PASSWORD_VALIDATORS = [
     },
 ]
 
-
-# Internationalization
-# https://docs.djangoproject.com/en/6.1/topics/i18n/
-
 LANGUAGE_CODE = 'en-us'
-
 TIME_ZONE = 'UTC'
-
 USE_I18N = True
-
 USE_TZ = True
-
-
-# Static files (CSS, JavaScript, Images)
-# https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
-
-
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
 
 EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')
 EMAIL_HOST = os.getenv('EMAIL_HOST', 'smtp.gmail.com')
@@ -184,8 +153,6 @@ EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@boostmediatz.online')
 
-
-# Logging to console/journalctl for production debugging
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,

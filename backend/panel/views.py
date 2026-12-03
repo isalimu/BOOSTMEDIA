@@ -3,6 +3,7 @@ import os
 import re
 import uuid
 from decimal import Decimal
+
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -66,11 +67,21 @@ def google_login(request):
         idinfo = google_id_token.verify_oauth2_token(
             credential,
             google_requests.Request(),
-            google_client_id,
+            audience=google_client_id,
         )
     except Exception as exc:
         logger.warning("Invalid Google ID token: %s", exc)
-        return Response({"detail": "Token ya Google si sahihi au imeisha muda."}, status=status.HTTP_401_UNAUTHORIZED)
+        return Response(
+            {"detail": "Token ya Google si sahihi au imeisha muda."},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    issuer = str(idinfo.get("iss") or "").strip()
+    if issuer not in {"accounts.google.com", "https://accounts.google.com"}:
+        return Response(
+            {"detail": "Issuer ya token ya Google si sahihi."},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
 
     email = str(idinfo.get("email") or "").strip().lower()
     email_verified = bool(idinfo.get("email_verified", False))

@@ -193,7 +193,7 @@ class CreateOrderView(APIView):
                 user_id=request.user.id,
                 amount=charge_amount,
                 reference=tx_ref,
-                note=f"Order service #{service.id} ({quantity})",
+                note=f"Order service #{service.id} ({quantity})"[:250],
             )
         except DjangoValidationError as exc:
             return Response({"detail": "; ".join(exc.messages)}, status=status.HTTP_400_BAD_REQUEST)
@@ -226,16 +226,18 @@ class CreateOrderView(APIView):
             logger.exception("Failed placing order #%s with provider: %s", order.id, exc)
             order.status = Order.Status.CANCELED
             order.save(update_fields=["status", "updated_at"])
+            refund_note = f"Auto-refund: provider error on Order #{order.id} ({exc})"[:250]
             refund_wallet_for_order(
                 order=order,
                 refund_amount=charge_amount,
                 reference=f"REF-{order.id}-{uuid.uuid4().hex[:8].upper()}",
-                note=f"Auto-refund: provider error on Order #{order.id} ({exc})",
+                note=refund_note,
             )
             request.user.refresh_from_db(fields=["wallet_balance"])
+            short_exc = str(exc)[:180]
             return Response(
                 {
-                    "detail": f"Oda haikuweza kutumwa kwa provider ({exc}) na salio limerudishwa kwenye wallet.",
+                    "detail": f"Oda haikuweza kutumwa kwa provider ({short_exc}) na salio limerudishwa kwenye wallet.",
                     "wallet_balance": str(request.user.wallet_balance),
                 },
                 status=status.HTTP_502_BAD_GATEWAY,
@@ -294,7 +296,7 @@ def initiate_wallet_deposit(request):
             balance_after=user.wallet_balance,
             reference=reference,
             status=WalletTransaction.Status.PENDING,
-            note=f"AzamPay {provider} ({phone})",
+            note=f"AzamPay {provider} ({phone})"[:250],
         )
 
     try:
@@ -310,7 +312,7 @@ def initiate_wallet_deposit(request):
         tx.status = WalletTransaction.Status.FAILED
         tx.save(update_fields=["status"])
         return Response(
-            {"detail": f"Imeshindikana kuanzisha USSD Push: {exc}"},
+            {"detail": f"Imeshindikana kuanzisha USSD Push: {str(exc)[:180]}"},
             status=status.HTTP_502_BAD_GATEWAY,
         )
 

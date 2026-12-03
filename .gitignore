@@ -1,0 +1,17 @@
+@'
+__pycache__/
+*.py[cod]
+*$py.class
+*.sqlite3
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+env/
+node_modules/
+dist/
+staticfiles/
+media/
+.DS_Store
+'@ | Out-File -FilePath .gitignore -Encoding utf8

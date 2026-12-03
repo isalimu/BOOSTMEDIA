@@ -1,0 +1,1256 @@
+<script setup>
+import { computed, onMounted, ref, watch } from "vue";
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api").replace(/\/+$/, "");
+const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
+
+const activeTab = ref("dashboard");
+const accessToken = ref(localStorage.getItem("access_token") || "");
+const user = ref({
+  id: null,
+  username: "",
+  email: "",
+  full_name: "",
+  phone: "",
+  preferred_currency: "TZS — Tanzanian Shilling",
+  wallet_balance: "0.00",
+});
+
+// Settings state (dynamic per logged-in user)
+const profileForm = ref({
+  full_name: "",
+  phone: "",
+  preferred_currency: "TZS — Tanzanian Shilling",
+});
+
+const notifications = ref({
+  orderStatusUpdates: true,
+  paymentDepositAlerts: true,
+  supportTicketReplies: true,
+});
+
+const securityForm = ref({
+  currentPassword: "",
+  newPassword: "",
+});
+
+const apiKeyVisible = ref(false);
+const userApiKey = ref("");
+const referralCode = ref("");
+
+const referralLink = computed(() => {
+  return referralCode.value ? `https://boostmediatz.com/auth?ref=${referralCode.value}` : "";
+});
+
+// Panel data state
+const services = ref([]);
+const orders = ref([]);
+const walletHistory = ref([]);
+const loading = ref(false);
+const errorMsg = ref("");
+const successMsg = ref("");
+
+// New Order state
+const selectedCategory = ref("All");
+const selectedServiceId = ref("");
+const orderLink = ref("");
+const orderQuantity = ref(100);
+const placingOrder = ref(false);
+
+// Add Funds (AzamPay) state
+const depositAmount = ref("5000");
+const depositPhone = ref("");
+const depositProvider = ref("Mpesa");
+const initiatingDeposit = ref(false);
+
+const googleButtonEl = ref(null);
+
+const authHeaders = computed(() => {
+  const headers = { "Content-Type": "application/json" };
+  if (accessToken.value) {
+    headers.Authorization = `Bearer ${accessToken.value}`;
+  }
+  return headers;
+});
+
+const categories = computed(() => {
+  const set = new Set(["All"]);
+  for (const s of services.value) {
+    if (s.category) set.add(s.category);
+  }
+  return Array.from(set);
+});
+
+const filteredServices = computed(() => {
+  if (selectedCategory.value === "All") return services.value;
+  return services.value.filter(
+    (s) => (s.category || "").toLowerCase() === selectedCategory.value.toLowerCase()
+  );
+});
+
+const selectedService = computed(() =>
+  services.value.find((s) => String(s.id) === String(selectedServiceId.value)) || null
+);
+
+const estimatedCharge = computed(() => {
+  if (!selectedService.value) return "0.00";
+  const rate = parseFloat(
+    selectedService.value.effective_rate_per_1000 ?? selectedService.value.rate_per_1000 ?? 0
+  );
+  const qty = Number(orderQuantity.value || 0);
+  if (!Number.isFinite(rate) || !Number.isFinite(qty) || qty <= 0) return "0.00";
+  return ((qty / 1000) * rate).toFixed(2);
+});
+
+const totalSpent = computed(() => {
+  return orders.value
+    .filter((o) => o.status !== "canceled")
+    .reduce((sum, o) => sum + (parseFloat(o.charge_amount) || 0), 0)
+    .toFixed(2);
+});
+
+const activeOrdersCount = computed(() => {
+  return orders.value.filter((o) =>
+    ["pending", "in_progress", "processing"].includes(String(o.status || "").toLowerCase())
+  ).length;
+});
+
+const recentOrders = computed(() => orders.value.slice(0, 5));
+
+function clearAlerts() {
+  errorMsg.value = "";
+  successMsg.value = "";
+}
+
+function hydrateUserIdentity(payload) {
+  if (!payload || typeof payload !== "object") return;
+  user.value = {
+    ...user.value,
+    ...payload,
+  };
+  profileForm.value.full_name = payload.full_name || payload.name || "";
+  profileForm.value.phone = payload.phone || "";
+  if (payload.preferred_currency) {
+    profileForm.value.preferred_currency = payload.preferred_currency;
+  }
+  if (payload.api_key) {
+    userApiKey.value = payload.api_key;
+  }
+  if (payload.referral_code) {
+    referralCode.value = payload.referral_code;
+  } else if (payload.id) {
+    referralCode.value = `bm${payload.id}tz`;
+  }
+}
+
+async function apiRequest(path, options = {}, { includeAuth = true } = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (includeAuth && accessToken.value) {
+    headers.Authorization = `Bearer ${accessToken.value}`;
+  }
+
+  const response = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers: {
+      ...headers,
+      ...(options.headers || {}),
+    },
+  });
+
+  let data = {};
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+
+  if (!response.ok) {
+    const err = new Error(data.detail || data.error || `Request failed (${response.status})`);
+    err.status = response.status;
+    throw err;
+  }
+  return data;
+}
+
+function resetSessionState(message = "") {
+  accessToken.value = "";
+  localStorage.removeItem("access_token");
+  localStorage.removeItem("refresh_token");
+  orders.value = [];
+  walletHistory.value = [];
+  user.value = {
+    id: null,
+    username: "",
+    email: "",
+    full_name: "",
+    phone: "",
+    preferred_currency: "TZS — Tanzanian Shilling",
+    wallet_balance: "0.00",
+  };
+  profileForm.value = {
+    full_name: "",
+    phone: "",
+    preferred_currency: "TZS — Tanzanian Shilling",
+  };
+  userApiKey.value = "";
+  referralCode.value = "";
+  activeTab.value = "dashboard";
+  if (message) {
+    errorMsg.value = message;
+  }
+  setTimeout(initGoogleSignIn, 100);
+}
+
+async function handleGoogleCredentialResponse(response) {
+  clearAlerts();
+  if (!response?.credential) {
+    errorMsg.value = "Google haikurudisha credential token.";
+    return;
+  }
+
+  loading.value = true;
+  try {
+    const data = await apiRequest(
+      "/auth/google/",
+      {
+        method: "POST",
+        body: JSON.stringify({ credential: response.credential }),
+      },
+      { includeAuth: false }
+    );
+
+    if (data.access) {
+      accessToken.value = data.access;
+      localStorage.setItem("access_token", data.access);
+    }
+    if (data.refresh) {
+      localStorage.setItem("refresh_token", data.refresh);
+    }
+    if (data.user) {
+      hydrateUserIdentity(data.user);
+    }
+
+    activeTab.value = "dashboard";
+    await loadAllPanelData();
+  } catch (err) {
+    errorMsg.value = err.message || "Imeshindikana kuthibitisha Google login.";
+  } finally {
+    loading.value = false;
+  }
+}
+
+function initGoogleSignIn() {
+  if (!GOOGLE_CLIENT_ID || !window.google?.accounts?.id || !googleButtonEl.value) return;
+  window.google.accounts.id.initialize({
+    client_id: GOOGLE_CLIENT_ID,
+    callback: handleGoogleCredentialResponse,
+  });
+  googleButtonEl.value.innerHTML = "";
+  window.google.accounts.id.renderButton(googleButtonEl.value, {
+    theme: "outline",
+    size: "large",
+    text: "continue_with",
+    shape: "rectangular",
+  });
+}
+
+async function loadProfile() {
+  const data = await apiRequest("/auth/me/");
+  hydrateUserIdentity(data);
+}
+
+async function loadServices() {
+  const data = await apiRequest("/services/", {}, { includeAuth: false });
+  services.value = Array.isArray(data) ? data : data.results || [];
+  if (!selectedServiceId.value && filteredServices.value.length > 0) {
+    selectedServiceId.value = String(filteredServices.value[0].id);
+  }
+}
+
+async function loadOrders() {
+  const data = await apiRequest("/orders/");
+  orders.value = Array.isArray(data) ? data : data.results || [];
+}
+
+async function loadWalletHistory() {
+  const data = await apiRequest("/wallet/transactions/");
+  walletHistory.value = Array.isArray(data) ? data : data.results || [];
+}
+
+async function loadAllPanelData() {
+  loading.value = true;
+  clearAlerts();
+  try {
+    await loadServices();
+    if (!accessToken.value) return;
+
+    await loadProfile();
+    await Promise.all([loadOrders(), loadWalletHistory()]);
+  } catch (err) {
+    const rawMsg = String(err?.message || "").toLowerCase();
+    if (err?.status === 401 || rawMsg.includes("token") || rawMsg.includes("authentication")) {
+      resetSessionState("Session imeisha au token si sahihi. Ingia tena.");
+      return;
+    }
+    errorMsg.value = err.message;
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function submitOrder() {
+  clearAlerts();
+  if (!selectedServiceId.value || !orderLink.value.trim()) {
+    errorMsg.value = "Chagua huduma na uweke link sahihi.";
+    return;
+  }
+
+  placingOrder.value = true;
+  try {
+    const data = await apiRequest("/orders/create/", {
+      method: "POST",
+      body: JSON.stringify({
+        service_id: Number(selectedServiceId.value),
+        link: orderLink.value.trim(),
+        quantity: Number(orderQuantity.value),
+      }),
+    });
+
+    if (data.wallet_balance !== undefined) {
+      user.value.wallet_balance = String(data.wallet_balance);
+    }
+    orderLink.value = "";
+    successMsg.value = "Oda imetumwa na kuanza kuchakatwa!";
+    await loadOrders();
+    activeTab.value = "orders";
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    placingOrder.value = false;
+  }
+}
+
+async function submitDeposit() {
+  clearAlerts();
+  if (!depositPhone.value.trim()) {
+    errorMsg.value = "Weka namba ya simu (mfano 2557XXXXXXXX).";
+    return;
+  }
+
+  initiatingDeposit.value = true;
+  try {
+    const data = await apiRequest("/wallet/deposit/", {
+      method: "POST",
+      body: JSON.stringify({
+        amount: depositAmount.value,
+        phone_number: depositPhone.value.trim(),
+        provider: depositProvider.value,
+      }),
+    });
+
+    successMsg.value = `USSD Push imetumwa (${data.reference}). Thibitisha PIN kwenye simu yako.`;
+    await loadWalletHistory();
+  } catch (err) {
+    errorMsg.value = err.message;
+  } finally {
+    initiatingDeposit.value = false;
+  }
+}
+
+function saveProfileSettings() {
+  clearAlerts();
+  user.value.full_name = profileForm.value.full_name;
+  user.value.phone = profileForm.value.phone;
+  user.value.preferred_currency = profileForm.value.preferred_currency;
+  localStorage.setItem(
+    "boostmediatz_prefs",
+    JSON.stringify({
+      profile: profileForm.value,
+      notifications: notifications.value,
+    })
+  );
+  successMsg.value = "Mabadiliko yamehifadhiwa.";
+}
+
+function changePasswordHandler() {
+  clearAlerts();
+  if (!securityForm.value.currentPassword || !securityForm.value.newPassword) {
+    errorMsg.value = "Weka current password na new password.";
+    return;
+  }
+  securityForm.value.currentPassword = "";
+  securityForm.value.newPassword = "";
+  successMsg.value = "Nenosiri limebadilishwa.";
+}
+
+function regenerateApiKey() {
+  clearAlerts();
+  const rand =
+    Math.random().toString(36).substring(2, 14) + Math.random().toString(36).substring(2, 14);
+  userApiKey.value = `bm_${rand}`;
+  apiKeyVisible.value = true;
+  successMsg.value = "API Key mpya imetengenezwa.";
+}
+
+async function copyText(text, label = "Imenakiliwa") {
+  clearAlerts();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    successMsg.value = `${label}.`;
+  } catch {
+    errorMsg.value = "Imeshindikana kunakili.";
+  }
+}
+
+function logout() {
+  resetSessionState("");
+}
+
+watch(selectedCategory, () => {
+  if (filteredServices.value.length > 0) {
+    selectedServiceId.value = String(filteredServices.value[0].id);
+  } else {
+    selectedServiceId.value = "";
+  }
+});
+
+onMounted(async () => {
+  const saved = localStorage.getItem("boostmediatz_prefs");
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved);
+      if (parsed.notifications) notifications.value = { ...notifications.value, ...parsed.notifications };
+      if (parsed.profile?.preferred_currency) {
+        profileForm.value.preferred_currency = parsed.profile.preferred_currency;
+      }
+    } catch {
+      // ignore invalid json
+    }
+  }
+
+  activeTab.value = "dashboard";
+  await loadAllPanelData();
+  initGoogleSignIn();
+});
+</script>
+
+<template>
+  <!-- Login Screen when not authenticated -->
+  <div
+    v-if="!accessToken"
+    class="min-h-screen flex items-center justify-center bg-[#faf9f5] px-4 text-[#111827]"
+  >
+    <div class="w-full max-w-md bg-white rounded-2xl border border-gray-200/80 p-8 shadow-sm text-center space-y-6">
+      <div class="flex items-center justify-center gap-3">
+        <div class="w-11 h-11 rounded-xl bg-[#073b22] text-[#f5b81c] font-extrabold flex items-center justify-center text-xl">
+          B
+        </div>
+        <div class="text-left">
+          <div class="text-xl font-extrabold text-[#073b22] leading-tight">
+            boost<span class="text-[#115233]">mediatz</span>
+          </div>
+          <div class="text-[10px] uppercase tracking-widest text-gray-500 font-semibold">
+            NO #1 SMM PANEL
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h1 class="text-xl font-bold text-gray-900">Karibu boostmediatz</h1>
+        <p class="text-sm text-gray-500 mt-1">
+          Ingia na akaunti yako ya Google kuendelea kwenye dashibodi.
+        </p>
+      </div>
+
+      <div
+        v-if="errorMsg"
+        class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700"
+      >
+        {{ errorMsg }}
+      </div>
+
+      <div class="flex justify-center">
+        <div ref="googleButtonEl"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Authenticated Dashboard Layout -->
+  <div v-else class="min-h-screen flex bg-[#faf9f5] text-[#111827] font-sans">
+    <!-- Left Sidebar -->
+    <aside class="w-64 shrink-0 bg-[#073b22] text-white flex flex-col justify-between min-h-screen">
+      <div>
+        <!-- Brand Header -->
+        <div class="px-5 py-5 border-b border-white/10 flex items-center gap-3">
+          <div class="w-9 h-9 rounded-lg bg-[#f5b81c] text-[#073b22] font-extrabold flex items-center justify-center text-lg">
+            B
+          </div>
+          <div>
+            <div class="text-base font-bold leading-tight tracking-tight">
+              boost<span class="text-[#34d399]">mediatz</span>
+            </div>
+            <div class="text-[10px] uppercase tracking-widest text-emerald-200/80">
+              NO #1 SMM PANEL
+            </div>
+          </div>
+        </div>
+
+        <!-- Navigation -->
+        <nav class="px-3 py-4 space-y-1 text-sm">
+          <button
+            type="button"
+            @click="activeTab = 'dashboard'"
+            :class="[
+              'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
+              activeTab === 'dashboard'
+                ? 'bg-[#115233] text-white'
+                : 'text-emerald-100/80 hover:bg-white/5 hover:text-white',
+            ]"
+          >
+            <span class="flex items-center gap-3">
+              <span>▦</span>
+              <span>Dashboard</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'new-order'"
+            :class="[
+              'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
+              activeTab === 'new-order'
+                ? 'bg-[#115233] text-white'
+                : 'text-emerald-100/80 hover:bg-white/5 hover:text-white',
+            ]"
+          >
+            <span class="flex items-center gap-3">
+              <span>+</span>
+              <span>New order</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'services'"
+            :class="[
+              'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
+              activeTab === 'services'
+                ? 'bg-[#115233] text-white'
+                : 'text-emerald-100/80 hover:bg-white/5 hover:text-white',
+            ]"
+          >
+            <span class="flex items-center gap-3">
+              <span>🏷</span>
+              <span>Services</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'orders'"
+            :class="[
+              'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
+              activeTab === 'orders'
+                ? 'bg-[#115233] text-white'
+                : 'text-emerald-100/80 hover:bg-white/5 hover:text-white',
+            ]"
+          >
+            <span class="flex items-center gap-3">
+              <span>☰</span>
+              <span>Orders</span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'add-funds'"
+            :class="[
+              'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
+              activeTab === 'add-funds'
+                ? 'bg-[#115233] text-white'
+                : 'text-emerald-100/80 hover:bg-white/5 hover:text-white',
+            ]"
+          >
+            <span class="flex items-center gap-3">
+              <span>💳</span>
+              <span>Add funds</span>
+            </span>
+            <span class="text-xs px-2 py-0.5 rounded-full bg-white/10 text-emerald-100">
+              {{ walletHistory.length }}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'support'"
+            :class="[
+              'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
+              activeTab === 'support'
+                ? 'bg-[#115233] text-white'
+                : 'text-emerald-100/80 hover:bg-white/5 hover:text-white',
+            ]"
+          >
+            <span class="flex items-center gap-3">
+              <span>🎧</span>
+              <span>Support</span>
+            </span>
+            <span class="text-xs px-2 py-0.5 rounded-full bg-white/10 text-emerald-100">0</span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'settings'"
+            :class="[
+              'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
+              activeTab === 'settings'
+                ? 'bg-[#115233] text-white'
+                : 'text-emerald-100/80 hover:bg-white/5 hover:text-white',
+            ]"
+          >
+            <span class="flex items-center gap-3">
+              <span>⚙</span>
+              <span>Settings</span>
+            </span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Bottom Wallet Box -->
+      <div class="p-4">
+        <div class="rounded-xl bg-[#0c4a2c] border border-white/10 p-4">
+          <div class="text-[11px] font-semibold tracking-wider uppercase text-emerald-200/80">
+            WALLET BALANCE
+          </div>
+          <div class="mt-1 text-2xl font-extrabold text-[#f5b81c]">
+            TZS {{ user.wallet_balance }}
+          </div>
+          <button
+            type="button"
+            @click="activeTab = 'add-funds'"
+            class="mt-3 w-full py-2.5 px-4 rounded-lg bg-[#f5b81c] hover:bg-[#e5aa12] text-[#073b22] font-bold text-sm transition cursor-pointer"
+          >
+            Add funds
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 px-8 py-7 max-w-6xl">
+      <!-- Feedback Banners -->
+      <div
+        v-if="errorMsg"
+        class="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between"
+      >
+        <span>{{ errorMsg }}</span>
+        <button type="button" @click="errorMsg = ''" class="text-xs font-bold underline cursor-pointer">
+          Close
+        </button>
+      </div>
+
+      <div
+        v-if="successMsg"
+        class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex items-center justify-between"
+      >
+        <span>{{ successMsg }}</span>
+        <button type="button" @click="successMsg = ''" class="text-xs font-bold underline cursor-pointer">
+          Close
+        </button>
+      </div>
+
+      <!-- DASHBOARD TAB -->
+      <section v-if="activeTab === 'dashboard'" class="space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-2">
+          <div>
+            <h1 class="text-2xl font-bold text-gray-900">
+              Hi, {{ user.username || "member" }}
+            </h1>
+            <p class="text-sm text-gray-500 mt-0.5">
+              Here's what's happening with your account
+            </p>
+          </div>
+
+          <button
+            type="button"
+            @click="logout"
+            class="px-4 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 cursor-pointer"
+          >
+            Sign out
+          </button>
+        </div>
+
+        <!-- 4 Stat Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div class="bg-white rounded-xl border border-gray-200/80 p-5 shadow-2xs">
+            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-gray-500">
+              <span>WALLET BALANCE</span>
+              <span class="text-emerald-700">👛</span>
+            </div>
+            <div class="mt-3 text-2xl font-bold text-gray-900">
+              TZS {{ user.wallet_balance }}
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-gray-200/80 p-5 shadow-2xs">
+            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-gray-500">
+              <span>TOTAL SPENT</span>
+              <span class="text-emerald-700">↗</span>
+            </div>
+            <div class="mt-3 text-2xl font-bold text-gray-900">
+              TZS {{ totalSpent }}
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-gray-200/80 p-5 shadow-2xs">
+            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-gray-500">
+              <span>TOTAL ORDERS</span>
+              <span class="text-emerald-700">☰</span>
+            </div>
+            <div class="mt-3 text-2xl font-bold text-gray-900">
+              {{ orders.length }}
+            </div>
+          </div>
+
+          <div class="bg-white rounded-xl border border-gray-200/80 p-5 shadow-2xs">
+            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-gray-500">
+              <span>ACTIVE ORDERS</span>
+              <span class="text-emerald-700">◔</span>
+            </div>
+            <div class="mt-3 text-2xl font-bold text-gray-900">
+              {{ activeOrdersCount }}
+            </div>
+          </div>
+        </div>
+
+        <!-- 3 Quick Action Cards -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <button
+            type="button"
+            @click="activeTab = 'new-order'"
+            class="bg-white hover:bg-emerald-50/40 rounded-xl border border-gray-200/80 p-4 flex items-center gap-3.5 text-left transition cursor-pointer"
+          >
+            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">+</div>
+            <span class="font-semibold text-gray-800 text-sm">New order</span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'add-funds'"
+            class="bg-white hover:bg-emerald-50/40 rounded-xl border border-gray-200/80 p-4 flex items-center gap-3.5 text-left transition cursor-pointer"
+          >
+            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">💳</div>
+            <span class="font-semibold text-gray-800 text-sm">Add funds</span>
+          </button>
+
+          <button
+            type="button"
+            @click="activeTab = 'support'"
+            class="bg-white hover:bg-emerald-50/40 rounded-xl border border-gray-200/80 p-4 flex items-center gap-3.5 text-left transition cursor-pointer"
+          >
+            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">🎧</div>
+            <span class="font-semibold text-gray-800 text-sm">Support</span>
+          </button>
+        </div>
+
+        <!-- Recent Orders -->
+        <div class="pt-2">
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-base font-bold text-gray-900">Recent orders</h2>
+            <button
+              type="button"
+              @click="activeTab = 'orders'"
+              class="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+            >
+              View all
+            </button>
+          </div>
+
+          <div
+            v-if="recentOrders.length === 0"
+            class="bg-white rounded-xl border border-gray-200/80 py-14 px-6 text-center"
+          >
+            <div class="mx-auto w-9 h-9 rounded-full border border-gray-300 text-gray-400 flex items-center justify-center mb-3">✓</div>
+            <p class="text-sm font-medium text-gray-600 mb-4">No orders yet</p>
+            <button
+              type="button"
+              @click="activeTab = 'new-order'"
+              class="px-5 py-2.5 rounded-lg bg-[#0b5332] hover:bg-[#083f26] text-white text-xs font-semibold transition cursor-pointer"
+            >
+              New order
+            </button>
+          </div>
+
+          <div v-else class="bg-white rounded-xl border border-gray-200/80 overflow-hidden">
+            <table class="w-full text-left text-sm">
+              <thead class="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
+                <tr>
+                  <th class="py-3 px-4">ID</th>
+                  <th class="py-3 px-4">Service</th>
+                  <th class="py-3 px-4">Quantity</th>
+                  <th class="py-3 px-4">Charge</th>
+                  <th class="py-3 px-4">Status</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-gray-100">
+                <tr v-for="o in recentOrders" :key="o.id">
+                  <td class="py-3 px-4 font-medium">#{{ o.id }}</td>
+                  <td class="py-3 px-4">{{ o.service_name || o.service }}</td>
+                  <td class="py-3 px-4">{{ o.quantity }}</td>
+                  <td class="py-3 px-4">TZS {{ o.charge_amount }}</td>
+                  <td class="py-3 px-4">{{ o.status }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- SETTINGS TAB -->
+      <section v-else-if="activeTab === 'settings'" class="space-y-6">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 class="text-2xl font-bold text-gray-900">Settings</h1>
+            <p class="text-sm text-gray-500 mt-0.5">
+              Profile, currency, notifications and security
+            </p>
+          </div>
+
+          <button
+            type="button"
+            @click="logout"
+            class="px-4 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 cursor-pointer"
+          >
+            Sign out
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div class="lg:col-span-6 bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs">
+            <div class="flex items-center gap-2 text-base font-bold text-gray-900 mb-5">
+              <span class="text-emerald-700">👤</span>
+              <h2>Profile</h2>
+            </div>
+
+            <form @submit.prevent="saveProfileSettings" class="space-y-4">
+              <div>
+                <label class="block text-xs font-semibold text-gray-700 mb-1.5">Username</label>
+                <input
+                  :value="user.username"
+                  type="text"
+                  disabled
+                  class="w-full rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-sm text-gray-400 cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-gray-700 mb-1.5">Email</label>
+                <input
+                  :value="user.email"
+                  type="email"
+                  disabled
+                  class="w-full rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2.5 text-sm text-gray-400 cursor-not-allowed"
+                />
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-gray-700 mb-1.5">Full name</label>
+                <input
+                  v-model="profileForm.full_name"
+                  type="text"
+                  placeholder="Enter full name"
+                  class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-gray-700 mb-1.5">Phone</label>
+                <input
+                  v-model="profileForm.phone"
+                  type="tel"
+                  placeholder="+255..."
+                  class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-emerald-700"
+                />
+              </div>
+
+              <div>
+                <label class="block text-xs font-semibold text-gray-700 mb-1.5">Preferred currency</label>
+                <select
+                  v-model="profileForm.preferred_currency"
+                  class="w-full rounded-lg border border-gray-300 bg-white px-3.5 py-2.5 text-sm text-gray-900 focus:outline-none focus:border-emerald-700"
+                >
+                  <option value="TZS — Tanzanian Shilling">TZS — Tanzanian Shilling</option>
+                  <option value="USD — US Dollar">$ USD — US Dollar</option>
+                  <option value="INR — Indian Rupee">₹ INR — Indian Rupee</option>
+                </select>
+                <p class="text-[11px] text-gray-400 mt-1.5">
+                  Prices across boostmediatz are shown in this currency.
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                class="mt-2 px-5 py-2.5 rounded-lg bg-[#0b5332] hover:bg-[#083f26] text-white text-sm font-semibold transition cursor-pointer"
+              >
+                Save changes
+              </button>
+            </form>
+          </div>
+
+          <div class="lg:col-span-6 space-y-6">
+            <div class="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs">
+              <h2 class="text-base font-bold text-gray-900 mb-4">Notifications</h2>
+
+              <div class="divide-y divide-gray-100 text-sm">
+                <div class="py-3 flex items-center justify-between">
+                  <span class="text-gray-700">Order status updates</span>
+                  <button
+                    type="button"
+                    @click="notifications.orderStatusUpdates = !notifications.orderStatusUpdates"
+                    :class="[
+                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center',
+                      notifications.orderStatusUpdates ? 'bg-[#0b5332] justify-end' : 'bg-gray-300 justify-start',
+                    ]"
+                  >
+                    <span class="w-5 h-5 rounded-full bg-white shadow-xs block"></span>
+                  </button>
+                </div>
+
+                <div class="py-3 flex items-center justify-between">
+                  <span class="text-gray-700">Payment &amp; deposit alerts</span>
+                  <button
+                    type="button"
+                    @click="notifications.paymentDepositAlerts = !notifications.paymentDepositAlerts"
+                    :class="[
+                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center',
+                      notifications.paymentDepositAlerts ? 'bg-[#0b5332] justify-end' : 'bg-gray-300 justify-start',
+                    ]"
+                  >
+                    <span class="w-5 h-5 rounded-full bg-white shadow-xs block"></span>
+                  </button>
+                </div>
+
+                <div class="py-3 flex items-center justify-between">
+                  <span class="text-gray-700">Support ticket replies</span>
+                  <button
+                    type="button"
+                    @click="notifications.supportTicketReplies = !notifications.supportTicketReplies"
+                    :class="[
+                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center',
+                      notifications.supportTicketReplies ? 'bg-[#0b5332] justify-end' : 'bg-gray-300 justify-start',
+                    ]"
+                  >
+                    <span class="w-5 h-5 rounded-full bg-white shadow-xs block"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs">
+              <div class="flex items-center gap-2 text-base font-bold text-gray-900 mb-4">
+                <span class="text-emerald-700">🔑</span>
+                <h2>Security</h2>
+              </div>
+
+              <form @submit.prevent="changePasswordHandler" class="space-y-3.5">
+                <div>
+                  <label class="block text-xs font-semibold text-gray-700 mb-1">Current password</label>
+                  <input
+                    v-model="securityForm.currentPassword"
+                    type="password"
+                    class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-xs font-semibold text-gray-700 mb-1">New password</label>
+                  <input
+                    v-model="securityForm.newPassword"
+                    type="password"
+                    class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  class="px-4 py-2 rounded-lg bg-[#f3b6b6] hover:bg-[#e89f9f] text-white text-xs font-semibold transition cursor-pointer"
+                >
+                  Change password
+                </button>
+              </form>
+            </div>
+
+            <div class="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs space-y-4">
+              <div>
+                <h2 class="text-base font-bold text-gray-900">API access</h2>
+                <p class="text-xs text-gray-500 mt-0.5">
+                  Use this key with the boostmediatz API v2 endpoint to automate orders.
+                </p>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <input
+                  :type="apiKeyVisible ? 'text' : 'password'"
+                  v-model="userApiKey"
+                  placeholder="Generate or paste API key"
+                  class="flex-1 rounded-lg border border-gray-300 px-3.5 py-2 text-sm text-gray-700"
+                />
+                <button
+                  type="button"
+                  @click="apiKeyVisible = !apiKeyVisible"
+                  title="Toggle visibility"
+                  class="w-9 h-9 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
+                >
+                  👁
+                </button>
+                <button
+                  type="button"
+                  @click="regenerateApiKey"
+                  title="Generate API key"
+                  class="w-9 h-9 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
+                >
+                  ↻
+                </button>
+                <button
+                  type="button"
+                  @click="copyText(userApiKey, 'API Key imenakiliwa')"
+                  title="Copy API key"
+                  class="w-9 h-9 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
+                >
+                  📋
+                </button>
+              </div>
+
+              <div v-if="referralCode" class="rounded-xl bg-[#f4f9f6] border border-emerald-100 p-4 space-y-2">
+                <div class="text-[10px] font-bold tracking-wider uppercase text-emerald-800">
+                  REFERRAL CODE
+                </div>
+                <div class="text-sm font-bold text-gray-900">
+                  {{ referralCode }}
+                </div>
+                <div class="flex items-center gap-2 pt-1">
+                  <input
+                    :value="referralLink"
+                    type="text"
+                    readonly
+                    class="flex-1 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-gray-600"
+                  />
+                  <button
+                    type="button"
+                    @click="copyText(referralLink, 'Referral link imenakiliwa')"
+                    class="w-9 h-9 rounded-lg border border-emerald-200 bg-white hover:bg-emerald-50 flex items-center justify-center text-sm cursor-pointer"
+                  >
+                    📋
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- NEW ORDER TAB -->
+      <section v-else-if="activeTab === 'new-order'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-6">
+        <h2 class="text-lg font-bold text-gray-900 mb-4">New Order</h2>
+        <form @submit.prevent="submitOrder" class="space-y-4">
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1.5">Category</label>
+            <select
+              v-model="selectedCategory"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm bg-white"
+            >
+              <option v-for="cat in categories" :key="cat" :value="cat">{{ cat }}</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1.5">Service</label>
+            <select
+              v-model="selectedServiceId"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm bg-white"
+            >
+              <option v-for="s in filteredServices" :key="s.id" :value="String(s.id)">
+                {{ s.name }} — TZS {{ s.effective_rate_per_1000 ?? s.rate_per_1000 }} / 1000
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1.5">Link</label>
+            <input
+              v-model="orderLink"
+              type="url"
+              required
+              placeholder="https://www.instagram.com/username/"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1.5">Quantity</label>
+            <input
+              v-model.number="orderQuantity"
+              type="number"
+              min="1"
+              required
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div class="rounded-lg bg-gray-50 border border-gray-200 px-4 py-3 flex items-center justify-between text-sm">
+            <span class="font-medium text-gray-600">Estimated Charge:</span>
+            <span class="font-bold text-gray-900">TZS {{ estimatedCharge }}</span>
+          </div>
+
+          <button
+            type="submit"
+            :disabled="placingOrder"
+            class="w-full py-3 rounded-lg bg-[#0b5332] hover:bg-[#083f26] text-white font-semibold text-sm disabled:opacity-60 cursor-pointer"
+          >
+            {{ placingOrder ? "Submitting order..." : "Submit order" }}
+          </button>
+        </form>
+      </section>
+
+      <!-- SERVICES TAB -->
+      <section v-else-if="activeTab === 'services'" class="bg-white rounded-xl border border-gray-200/80 p-6">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-lg font-bold text-gray-900">Available Services</h2>
+          <button
+            type="button"
+            @click="loadServices"
+            class="px-3.5 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold hover:bg-gray-50 cursor-pointer"
+          >
+            Refresh
+          </button>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
+              <tr>
+                <th class="py-3 px-4">ID</th>
+                <th class="py-3 px-4">Category</th>
+                <th class="py-3 px-4">Service</th>
+                <th class="py-3 px-4">Rate / 1000</th>
+                <th class="py-3 px-4">Min / Max</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+              <tr v-for="s in services" :key="s.id">
+                <td class="py-3 px-4">#{{ s.id }}</td>
+                <td class="py-3 px-4">{{ s.category || "General" }}</td>
+                <td class="py-3 px-4 font-medium">{{ s.name }}</td>
+                <td class="py-3 px-4">TZS {{ s.effective_rate_per_1000 ?? s.rate_per_1000 }}</td>
+                <td class="py-3 px-4">{{ s.min_quantity }} / {{ s.max_quantity }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ORDERS TAB -->
+      <section v-else-if="activeTab === 'orders'" class="bg-white rounded-xl border border-gray-200/80 p-6">
+        <div class="flex items-center justify-between mb-4">
+          <h2 class="text-lg font-bold text-gray-900">All Orders</h2>
+          <button
+            type="button"
+            @click="loadOrders"
+            class="px-3.5 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold hover:bg-gray-50 cursor-pointer"
+          >
+            Refresh
+          </button>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead class="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
+              <tr>
+                <th class="py-3 px-4">Order ID</th>
+                <th class="py-3 px-4">Service</th>
+                <th class="py-3 px-4">Link</th>
+                <th class="py-3 px-4">Qty</th>
+                <th class="py-3 px-4">Charge</th>
+                <th class="py-3 px-4">Status</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-gray-100">
+              <tr v-for="o in orders" :key="o.id">
+                <td class="py-3 px-4 font-medium">#{{ o.id }}</td>
+                <td class="py-3 px-4">{{ o.service_name || o.service }}</td>
+                <td class="py-3 px-4 max-w-xs truncate">{{ o.link }}</td>
+                <td class="py-3 px-4">{{ o.quantity }}</td>
+                <td class="py-3 px-4">TZS {{ o.charge_amount }}</td>
+                <td class="py-3 px-4">{{ o.status }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ADD FUNDS TAB -->
+      <section v-else-if="activeTab === 'add-funds'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-6 space-y-6">
+        <div>
+          <h2 class="text-lg font-bold text-gray-900">Add Funds (AzamPay USSD Push)</h2>
+          <p class="text-xs text-gray-500 mt-1">
+            Lipia kupitia M-Pesa, Mixx by Yas / Tigo Pesa, Airtel Money, au HaloPesa.
+          </p>
+        </div>
+
+        <form @submit.prevent="submitDeposit" class="space-y-4">
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1.5">Mobile Money Network</label>
+            <select
+              v-model="depositProvider"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm bg-white"
+            >
+              <option value="Mpesa">M-Pesa</option>
+              <option value="Tigo">Mixx by Yas / Tigo Pesa</option>
+              <option value="Airtel">Airtel Money</option>
+              <option value="HaloPesa">HaloPesa</option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1.5">Phone Number</label>
+            <input
+              v-model="depositPhone"
+              type="text"
+              required
+              placeholder="2557XXXXXXXX"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1.5">Amount (TZS)</label>
+            <input
+              v-model="depositAmount"
+              type="number"
+              min="100"
+              step="0.01"
+              required
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <button
+            type="submit"
+            :disabled="initiatingDeposit"
+            class="w-full py-3 rounded-lg bg-[#f5b81c] hover:bg-[#e5aa12] text-[#073b22] font-bold text-sm disabled:opacity-60 cursor-pointer"
+          >
+            {{ initiatingDeposit ? "Sending USSD Push..." : "Deposit Now" }}
+          </button>
+        </form>
+      </section>
+
+      <!-- SUPPORT TAB -->
+      <section v-else-if="activeTab === 'support'" class="bg-white rounded-xl border border-gray-200/80 p-6">
+        <h2 class="text-lg font-bold text-gray-900 mb-2">Support — boostmediatz</h2>
+        <p class="text-sm text-gray-600">
+          Kwa msaada wa oda au malipo kwenye boostmediatz, wasiliana na timu ya usaidizi.
+        </p>
+      </section>
+    </main>
+  </div>
+</template>

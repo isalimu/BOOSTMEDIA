@@ -16,15 +16,19 @@ export const useAuthStore = defineStore("auth", {
 
   actions: {
     async fetchProfile() {
-      if (!this.token) return;
+      if (!this.token) return false;
       try {
-        const res = await http.get("/me/");
-        this.username = res.data.username || this.username;
+        const res = await http.get("/auth/me/");
+        this.username = res.data.username || res.data.email || this.username;
         this.walletBalance = String(res.data.wallet_balance ?? "0.00");
         localStorage.setItem("smm_username", this.username);
         localStorage.setItem("smm_wallet_balance", this.walletBalance);
-      } catch {
-        // Token ikikwisha au batili, http interceptor itasafisha
+        return true;
+      } catch (err) {
+        if (err?.response?.status === 401) {
+          this.logout();
+        }
+        return false;
       }
     },
 
@@ -45,6 +49,7 @@ export const useAuthStore = defineStore("auth", {
         localStorage.setItem("smm_wallet_balance", this.walletBalance);
         return true;
       } catch (err) {
+        this.logout();
         this.error =
           err.response?.data?.detail ||
           err.message ||

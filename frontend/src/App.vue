@@ -1,8 +1,11 @@
 <script setup>
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api").replace(/\/+$/, "");
-const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || "";
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || "https://boostmediatz.online/api").replace(/\/+$/, "");
+const GOOGLE_CLIENT_ID = (
+  import.meta.env.VITE_GOOGLE_CLIENT_ID ||
+  "816713850689-i3a7nqj4kfgtrg49ltb58g0dgrb32j2r.apps.googleusercontent.com"
+).trim();
 
 const activeTab = ref("dashboard");
 const accessToken = ref(localStorage.getItem("access_token") || "");
@@ -64,14 +67,7 @@ const depositProvider = ref("Mpesa");
 const initiatingDeposit = ref(false);
 
 const googleButtonEl = ref(null);
-
-const authHeaders = computed(() => {
-  const headers = { "Content-Type": "application/json" };
-  if (accessToken.value) {
-    headers.Authorization = `Bearer ${accessToken.value}`;
-  }
-  return headers;
-});
+let googleInitialized = false;
 
 const categories = computed(() => {
   const set = new Set(["All"]);
@@ -172,7 +168,7 @@ async function apiRequest(path, options = {}, { includeAuth = true } = {}) {
   return data;
 }
 
-function resetSessionState(message = "") {
+async function resetSessionState(message = "") {
   accessToken.value = "";
   localStorage.removeItem("access_token");
   localStorage.removeItem("refresh_token");
@@ -198,7 +194,8 @@ function resetSessionState(message = "") {
   if (message) {
     errorMsg.value = message;
   }
-  setTimeout(initGoogleSignIn, 100);
+  await nextTick();
+  renderGoogleButtonOnly();
 }
 
 async function handleGoogleCredentialResponse(response) {
@@ -219,10 +216,12 @@ async function handleGoogleCredentialResponse(response) {
       { includeAuth: false }
     );
 
-    if (data.access) {
-      accessToken.value = data.access;
-      localStorage.setItem("access_token", data.access);
+    if (!data.access) {
+      throw new Error("Token haikupatikana kutoka kwenye server.");
     }
+
+    accessToken.value = data.access;
+    localStorage.setItem("access_token", data.access);
     if (data.refresh) {
       localStorage.setItem("refresh_token", data.refresh);
     }
@@ -239,12 +238,15 @@ async function handleGoogleCredentialResponse(response) {
   }
 }
 
-function initGoogleSignIn() {
+function renderGoogleButtonOnly() {
   if (!GOOGLE_CLIENT_ID || !window.google?.accounts?.id || !googleButtonEl.value) return;
-  window.google.accounts.id.initialize({
-    client_id: GOOGLE_CLIENT_ID,
-    callback: handleGoogleCredentialResponse,
-  });
+  if (!googleInitialized) {
+    window.google.accounts.id.initialize({
+      client_id: GOOGLE_CLIENT_ID,
+      callback: handleGoogleCredentialResponse,
+    });
+    googleInitialized = true;
+  }
   googleButtonEl.value.innerHTML = "";
   window.google.accounts.id.renderButton(googleButtonEl.value, {
     theme: "outline",
@@ -252,6 +254,17 @@ function initGoogleSignIn() {
     text: "continue_with",
     shape: "rectangular",
   });
+}
+
+async function initGoogleSignIn(retries = 10) {
+  await nextTick();
+  if (window.google?.accounts?.id && googleButtonEl.value) {
+    renderGoogleButtonOnly();
+    return;
+  }
+  if (retries > 0) {
+    setTimeout(() => initGoogleSignIn(retries - 1), 200);
+  }
 }
 
 async function loadProfile() {
@@ -282,14 +295,17 @@ async function loadAllPanelData() {
   clearAlerts();
   try {
     await loadServices();
-    if (!accessToken.value) return;
+    if (!accessToken.value) {
+      await initGoogleSignIn();
+      return;
+    }
 
     await loadProfile();
     await Promise.all([loadOrders(), loadWalletHistory()]);
   } catch (err) {
     const rawMsg = String(err?.message || "").toLowerCase();
     if (err?.status === 401 || rawMsg.includes("token") || rawMsg.includes("authentication")) {
-      resetSessionState("Session imeisha au token si sahihi. Ingia tena.");
+      await resetSessionState("Session imeisha au token si sahihi. Ingia tena.");
       return;
     }
     errorMsg.value = err.message;
@@ -431,7 +447,6 @@ onMounted(async () => {
 
   activeTab.value = "dashboard";
   await loadAllPanelData();
-  initGoogleSignIn();
 });
 </script>
 

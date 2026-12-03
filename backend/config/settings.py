@@ -10,18 +10,22 @@ load_dotenv(BASE_DIR / '.env')
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
 SECRET_KEY = os.getenv(
-    'DJANGO_SECRET_KEY',
-    'django-insecure-w^zxvm8m-c$eh_2jlbd+7n3$wny79_oe1x(!f-xh@4+h_cv$f&',
+    'SECRET_KEY',
+    os.getenv(
+        'DJANGO_SECRET_KEY',
+        'django-insecure-w^zxvm8m-c$eh_2jlbd+7n3$wny79_oe1x(!f-xh@4+h_cv$f&',
+    ),
 )
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv('DJANGO_DEBUG', 'True').lower() == 'true'
+DEBUG = os.getenv('DEBUG', os.getenv('DJANGO_DEBUG', 'False')).lower() == 'true'
 
 ALLOWED_HOSTS = [
     h.strip()
-    for h in os.getenv('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+    for h in os.getenv(
+        'ALLOWED_HOSTS',
+        os.getenv('DJANGO_ALLOWED_HOSTS', 'boostmediatz.online,www.boostmediatz.online,162.243.190.66,127.0.0.1,localhost'),
+    ).split(',')
     if h.strip()
 ]
 
@@ -77,12 +81,24 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/6.1/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+if os.getenv('DB_NAME'):
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': os.getenv('DB_NAME'),
+            'USER': os.getenv('DB_USER', 'postgres'),
+            'PASSWORD': os.getenv('DB_PASSWORD', ''),
+            'HOST': os.getenv('DB_HOST', '127.0.0.1'),
+            'PORT': os.getenv('DB_PORT', '5432'),
+        }
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
 
 # Kama unatumia custom User model ndani ya panel, weka mfano:
 # AUTH_USER_MODEL = 'panel.User'
@@ -96,12 +112,21 @@ REST_FRAMEWORK = {
 }
 
 
-# CORS configuration for Vite frontend
+# CORS & CSRF configuration for production domain and Vite frontend
 CORS_ALLOWED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
         'CORS_ALLOWED_ORIGINS',
-        'http://localhost:5173,http://127.0.0.1:5173',
+        'https://boostmediatz.online,https://www.boostmediatz.online,http://localhost:5173,http://127.0.0.1:5173',
+    ).split(',')
+    if origin.strip()
+]
+
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        'CSRF_TRUSTED_ORIGINS',
+        'https://boostmediatz.online,https://www.boostmediatz.online',
     ).split(',')
     if origin.strip()
 ]
@@ -144,7 +169,8 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
 
 
 # Email

@@ -1,11 +1,14 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "https://boostmediatz.online/api").replace(/\/+$/, "");
 const GOOGLE_CLIENT_ID = (
   import.meta.env.VITE_GOOGLE_CLIENT_ID ||
   "816713850689-i3a7nqj4kfgtrg49ltb58g0dgrb32j2r.apps.googleusercontent.com"
 ).trim();
+
+const BASE_500_MIN_TZS = 5000;
+const BASE_PER_1000_MIN_TZS = BASE_500_MIN_TZS * 2; // 10,000 TZS per 1,000 (500 -> 5,000 TZS)
 
 const activeTab = ref("dashboard");
 const mobileMenuOpen = ref(false);
@@ -19,6 +22,14 @@ const user = ref({
   preferred_currency: "TZS — Tanzanian Shilling",
   wallet_balance: "0.00",
 });
+
+// PWA install state
+const deferredInstallPrompt = ref(null);
+const canInstallApp = ref(false);
+const isStandaloneApp = ref(
+  typeof window !== "undefined" &&
+    (window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true)
+);
 
 // Settings state (dynamic per logged-in user)
 const profileForm = ref({
@@ -155,11 +166,26 @@ const selectedService = computed(() =>
   services.value.find((s) => String(s.id) === String(selectedServiceId.value)) || null
 );
 
+function getEffectiveRatePer1000(service) {
+  if (!service) return BASE_PER_1000_MIN_TZS;
+  const rawRate = parseFloat(service.effective_rate_per_1000 ?? service.rate_per_1000 ?? 0);
+  if (!Number.isFinite(rawRate) || rawRate <= 0) return BASE_PER_1000_MIN_TZS;
+  return Math.max(rawRate, BASE_PER_1000_MIN_TZS);
+}
+
+function computePackageAmount(service, qty) {
+  const numQty = Number(qty || 0);
+  if (!Number.isFinite(numQty) || numQty <= 0) return 0;
+  const rate = getEffectiveRatePer1000(service);
+  const computed = (numQty / 1000) * rate;
+  if (numQty <= 500) {
+    return Math.max(computed, BASE_500_MIN_TZS);
+  }
+  return Math.max(computed, (numQty / 500) * BASE_500_MIN_TZS);
+}
+
 function formatPackagePrice(service, qty) {
-  if (!service) return "0.00";
-  const rate = parseFloat(service.effective_rate_per_1000 ?? service.rate_per_1000 ?? 0);
-  if (!Number.isFinite(rate) || rate <= 0) return "0.00";
-  return ((qty / 1000) * rate).toFixed(2);
+  return computePackageAmount(service, qty).toFixed(2);
 }
 
 const packagePresets = computed(() => {
@@ -176,15 +202,37 @@ const packagePresets = computed(() => {
     }));
 });
 
-const estimatedCharge = computed(() => {
-  if (!selectedService.value) return "0.00";
-  const rate = parseFloat(
-    selectedService.value.effective_rate_per_1000 ?? selectedService.value.rate_per_1000 ?? 0
-  );
-  const qty = Number(orderQuantity.value || 0);
-  if (!Number.isFinite(rate) || !Number.isFinite(qty) || qty <= 0) return "0.00";
-  return ((qty / 1000) * rate).toFixed(2);
+const estimatedChargeNumber = computed(() => {
+  if (!selectedService.value) return 0;
+  return computePackageAmount(selectedService.value, Number(orderQuantity.value || 0));
 });
+
+const estimatedCharge = computed(() => {
+  return estimatedChargeNumber.value.toFixed(2);
+});
+
+const currentWalletBalanceNumber = computed(() => {
+  const bal = parseFloat(user.value.wallet_balance || "0");
+  return Number.isFinite(bal) ? bal : 0;
+});
+
+function redirectToAddFundsForAmount(requiredAmount) {
+  const needed = Math.max(
+    BASE_500_MIN_TZS,
+    Math.ceil(Number(requiredAmount || BASE_500_MIN_TZS))
+  );
+  depositAmount.value = String(needed);
+  openTab("add-funds");
+  successMsg.value = `Salio lako la sasa ni TZS ${currentWalletBalanceNumber.value.toFixed(2)}. Tumekuelekeza kwenye ukurasa wa malipo — weka TZS ${needed.toLocaleString()} ili kukamilisha kifurushi chako.`;
+}
+
+function selectPackagePreset(qty) {
+  orderQuantity.value = qty;
+  const pkgAmount = computePackageAmount(selectedService.value, qty);
+  if (currentWalletBalanceNumber.value < pkgAmount) {
+    redirectToAddFundsForAmount(pkgAmount);
+  }
+}
 
 const totalSpent = computed(() => {
   return orders.value
@@ -211,8 +259,37 @@ function clearAlerts() {
   successMsg.value = "";
 }
 
-function selectPackagePreset(qty) {
-  orderQuantity.value = qty;
+function handleBeforeInstallPrompt(e) {
+  e.preventDefault();
+  deferredInstallPrompt.value = e;
+  canInstallApp.value = true;
+}
+
+function handleAppInstalled() {
+  canInstallApp.value = false;
+  deferredInstallPrompt.value = null;
+  isStandaloneApp.value = true;
+  successMsg.value = "App ya boostmediatz imewekwa kwenye kifaa chako.";
+}
+
+async function triggerPwaInstall() {
+  clearAlerts();
+  if (deferredInstallPrompt.value) {
+    deferredInstallPrompt.value.prompt();
+    const choice = await deferredInstallPrompt.value.userChoice;
+    deferredInstallPrompt.value = null;
+    canInstallApp.value = false;
+    if (choice?.outcome === "accepted") {
+      successMsg.value = "App ya boostmediatz inawekwa kwenye kifaa chako.";
+    }
+    return;
+  }
+  const isIos = /iphone|ipad|ipod/i.test(window.navigator.userAgent || "");
+  if (isIos) {
+    successMsg.value = "Kwenye iPhone/Safari: bofya Share (↑) kisha chagua 'Add to Home Screen'.";
+  } else {
+    successMsg.value = "Tumia menyu ya browser (⋮) kisha chagua 'Install app' au 'Add to Home screen'.";
+  }
 }
 
 function hydrateUserIdentity(payload) {
@@ -368,7 +445,6 @@ async function handleGoogleCredentialResponse(response) {
       hydrateUserIdentity(data.user);
     }
 
-    // Track CompleteRegistration for newly registered users (deduplicated with backend CAPI)
     trackCompleteRegistration(data);
 
     activeTab.value = "dashboard";
@@ -475,6 +551,12 @@ async function submitOrder() {
     return;
   }
 
+  const requiredCharge = estimatedChargeNumber.value;
+  if (currentWalletBalanceNumber.value < requiredCharge) {
+    redirectToAddFundsForAmount(requiredCharge);
+    return;
+  }
+
   placingOrder.value = true;
   try {
     const data = await apiRequest("/orders/create/", {
@@ -494,6 +576,10 @@ async function submitOrder() {
     await loadOrders();
     openTab("orders");
   } catch (err) {
+    if (/salio|balance|insufficient/i.test(err.message || "")) {
+      redirectToAddFundsForAmount(requiredCharge);
+      return;
+    }
     errorMsg.value = err.message;
   } finally {
     placingOrder.value = false;
@@ -607,6 +693,9 @@ watch(selectedService, (srv) => {
 });
 
 onMounted(async () => {
+  window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+  window.addEventListener("appinstalled", handleAppInstalled);
+
   const saved = localStorage.getItem("boostmediatz_prefs");
   if (saved) {
     try {
@@ -622,6 +711,11 @@ onMounted(async () => {
 
   activeTab.value = "dashboard";
   await loadAllPanelData();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+  window.removeEventListener("appinstalled", handleAppInstalled);
 });
 </script>
 
@@ -663,6 +757,15 @@ onMounted(async () => {
       <div class="flex justify-center">
         <div ref="googleButtonEl"></div>
       </div>
+
+      <button
+        v-if="!isStandaloneApp && canInstallApp"
+        type="button"
+        @click="triggerPwaInstall"
+        class="w-full py-2.5 px-4 rounded-xl bg-[#073b22] hover:bg-[#0c4a2c] text-[#f5b81c] font-bold text-xs transition cursor-pointer"
+      >
+        Install App
+      </button>
     </div>
   </div>
 
@@ -689,13 +792,23 @@ onMounted(async () => {
         </div>
       </div>
 
-      <button
-        type="button"
-        @click="openTab('add-funds')"
-        class="px-3 py-1.5 rounded-lg bg-[#f5b81c] text-[#073b22] font-bold text-xs cursor-pointer"
-      >
-        + Add funds
-      </button>
+      <div class="flex items-center gap-2">
+        <button
+          v-if="!isStandaloneApp && canInstallApp"
+          type="button"
+          @click="triggerPwaInstall"
+          class="px-2.5 py-1.5 rounded-lg bg-white/15 text-white font-semibold text-xs cursor-pointer"
+        >
+          Install
+        </button>
+        <button
+          type="button"
+          @click="openTab('add-funds')"
+          class="px-3 py-1.5 rounded-lg bg-[#f5b81c] text-[#073b22] font-bold text-xs cursor-pointer"
+        >
+          + Add funds
+        </button>
+      </div>
     </header>
 
     <!-- Mobile Backdrop -->
@@ -858,7 +971,16 @@ onMounted(async () => {
       </div>
 
       <!-- Bottom Wallet Box -->
-      <div class="p-4">
+      <div class="p-4 space-y-2.5">
+        <button
+          v-if="!isStandaloneApp && canInstallApp"
+          type="button"
+          @click="triggerPwaInstall"
+          class="w-full py-2 px-4 rounded-lg bg-white/10 hover:bg-white/15 text-white font-semibold text-xs transition cursor-pointer"
+        >
+          Install App
+        </button>
+
         <div class="rounded-xl bg-[#0c4a2c] border border-white/10 p-4">
           <div class="text-[11px] font-semibold tracking-wider uppercase text-emerald-200/80">
             WALLET BALANCE
@@ -912,13 +1034,24 @@ onMounted(async () => {
             </p>
           </div>
 
-          <button
-            type="button"
-            @click="logout"
-            class="px-4 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 cursor-pointer"
-          >
-            Sign out
-          </button>
+          <div class="flex items-center gap-2">
+            <button
+              v-if="!isStandaloneApp && canInstallApp"
+              type="button"
+              @click="triggerPwaInstall"
+              class="px-4 py-2 rounded-lg bg-[#0b5332] hover:bg-[#083f26] text-white text-xs font-semibold cursor-pointer"
+            >
+              Install App
+            </button>
+
+            <button
+              type="button"
+              @click="logout"
+              class="px-4 py-2 rounded-lg border border-gray-300 bg-white hover:bg-gray-50 text-xs font-semibold text-gray-700 cursor-pointer"
+            >
+              Sign out
+            </button>
+          </div>
         </div>
 
         <!-- 4 Stat Cards -->
@@ -1418,7 +1551,7 @@ onMounted(async () => {
                 <td class="py-3 px-4">
                   <button
                     type="button"
-                    @click="selectedServiceId = String(s.id); orderQuantity = 500; openTab('new-order')"
+                    @click="selectedServiceId = String(s.id); selectPackagePreset(500)"
                     class="px-3 py-1.5 rounded-lg bg-[#0b5332] hover:bg-[#083f26] text-white text-xs font-semibold cursor-pointer"
                   >
                     Order

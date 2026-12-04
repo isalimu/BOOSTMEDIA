@@ -278,14 +278,19 @@ def initiate_wallet_deposit(request):
         return Response({"detail": "Kiasi si sahihi."}, status=status.HTTP_400_BAD_REQUEST)
 
     phone = str(request.data.get("phone_number", "")).strip()
-    provider = str(request.data.get("provider", "Mpesa")).strip()
+    provider = str(request.data.get("provider", "Tigo")).strip()
 
     if amount < Decimal("100.00"):
         return Response({"detail": "Kiasi cha chini ni TZS 100."}, status=status.HTTP_400_BAD_REQUEST)
     if not phone:
         return Response({"detail": "Namba ya simu inahitajika."}, status=status.HTTP_400_BAD_REQUEST)
 
-    reference = f"DEP-{uuid.uuid4().hex[:14].upper()}"
+    try:
+        normalized_provider = AzamPayClient._normalize_provider(provider)
+    except ValueError as exc:
+        return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    reference = f"BOOST-{uuid.uuid4().hex[:14].upper()}"
 
     with transaction.atomic():
         user = User.objects.select_for_update().get(pk=request.user.pk)
@@ -296,7 +301,7 @@ def initiate_wallet_deposit(request):
             balance_after=user.wallet_balance,
             reference=reference,
             status=WalletTransaction.Status.PENDING,
-            note=f"AzamPay {provider} ({phone})"[:250],
+            note=f"AzamPay {normalized_provider} ({phone})"[:250],
         )
 
     try:
@@ -305,7 +310,7 @@ def initiate_wallet_deposit(request):
             account_number=phone,
             amount=amount,
             external_id=reference,
-            provider=provider,
+            provider=normalized_provider,
         )
     except Exception as exc:
         logger.exception("AzamPay deposit initiation failed for ref %s: %s", reference, exc)

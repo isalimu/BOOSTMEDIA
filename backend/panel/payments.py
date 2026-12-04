@@ -3,6 +3,17 @@ from decimal import Decimal
 import requests
 
 
+ALLOWED_MNO_MAPPING = {
+    "tigopesa": "Tigo",
+    "tigo": "Tigo",
+    "yas": "Tigo",
+    "airtelmoney": "Airtel",
+    "airtel": "Airtel",
+    "halopesa": "HaloPesa",
+    "halotel": "HaloPesa",
+}
+
+
 class AzamPayClient:
     def __init__(self, timeout: int = 25):
         self.timeout = timeout
@@ -47,18 +58,9 @@ class AzamPayClient:
     @staticmethod
     def _normalize_provider(provider: str) -> str:
         cleaned = (provider or "").strip().lower().replace("-", "").replace(" ", "")
-        mapping = {
-            "mpesa": "Mpesa",
-            "vodacom": "Mpesa",
-            "tigopesa": "Tigo",
-            "tigo": "Tigo",
-            "yas": "Tigo",
-            "airtelmoney": "Airtel",
-            "airtel": "Airtel",
-            "halopesa": "HaloPesa",
-            "halotel": "HaloPesa",
-        }
-        return mapping.get(cleaned, provider.strip() or "Mpesa")
+        if cleaned not in ALLOWED_MNO_MAPPING:
+            raise ValueError("Mitandao inayokubaliwa ni Yas (Tigo), Halotel, na Airtel pekee.")
+        return ALLOWED_MNO_MAPPING[cleaned]
 
     def initiate_mno_checkout(
         self,
@@ -66,8 +68,9 @@ class AzamPayClient:
         account_number: str,
         amount: Decimal,
         external_id: str,
-        provider: str = "Mpesa",
+        provider: str = "Tigo",
     ) -> dict:
+        normalized_provider = self._normalize_provider(provider)
         token = self._get_access_token()
         url = f"{self.base_url}/azampay/mno/checkout"
         headers = {
@@ -80,7 +83,7 @@ class AzamPayClient:
             "amount": str(Decimal(amount).quantize(Decimal("0.01"))),
             "currency": self.currency,
             "externalId": str(external_id).strip(),
-            "provider": self._normalize_provider(provider),
+            "provider": normalized_provider,
         }
         response = requests.post(url, json=payload, headers=headers, timeout=self.timeout)
         response.raise_for_status()

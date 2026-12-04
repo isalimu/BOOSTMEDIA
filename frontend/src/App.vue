@@ -69,6 +69,72 @@ const initiatingDeposit = ref(false);
 
 const googleButtonEl = ref(null);
 let googleInitialized = false;
+let refreshingTokenPromise = null;
+
+const TRACKED_PURCHASE_STORAGE_KEY = "boostmediatz_tracked_purchases_v1";
+
+function getTrackedPurchaseSet() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TRACKED_PURCHASE_STORAGE_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function markPurchaseTracked(eventId) {
+  if (!eventId) return;
+  const set = getTrackedPurchaseSet();
+  set.add(eventId);
+  localStorage.setItem(TRACKED_PURCHASE_STORAGE_KEY, JSON.stringify(Array.from(set).slice(-300)));
+}
+
+function fireMetaEvent(eventName, params = {}, eventId = "") {
+  if (typeof window.trackBoostMetaEvent === "function") {
+    window.trackBoostMetaEvent(eventName, params, eventId);
+  } else if (typeof window.fbq === "function") {
+    if (eventId) {
+      window.fbq("track", eventName, params, { eventID: eventId });
+    } else {
+      window.fbq("track", eventName, params);
+    }
+  }
+}
+
+function trackCompleteRegistration(data) {
+  if (!data?.is_new_user || !data?.meta_event_id) return;
+  fireMetaEvent("CompleteRegistration", {}, String(data.meta_event_id));
+}
+
+function trackCompletedDeposits(transactions) {
+  if (!Array.isArray(transactions) || transactions.length === 0) return;
+  const trackedSet = getTrackedPurchaseSet();
+
+  for (const tx of transactions) {
+    const txType = String(tx?.tx_type || "deposit").toLowerCase();
+    const txStatus = String(tx?.status || "").toLowerCase();
+    const refCode = String(tx?.reference || "").trim();
+    const amountNum = Number(tx?.amount);
+
+    if (txType !== "deposit") continue;
+    if (!["completed", "success", "approved"].includes(txStatus)) continue;
+    if (!refCode || !Number.isFinite(amountNum) || amountNum <= 0) continue;
+
+    const eventId = `pay_${refCode}`;
+    if (trackedSet.has(eventId)) continue;
+
+    fireMetaEvent(
+      "Purchase",
+      {
+        value: amountNum,
+        currency: "TZS",
+      },
+      eventId
+    );
+    markPurchaseTracked(eventId);
+    trackedSet.add(eventId);
+  }
+}
 
 const categories = computed(() => {
   const set = new Set(["All"]);
@@ -170,7 +236,40 @@ function hydrateUserIdentity(payload) {
   }
 }
 
-async function apiRequest(path, options = {}, { includeAuth = true, tokenOverride = "" } = {}) {
+async function tryRefreshAccessToken() {
+  const savedRefresh = localStorage.getItem("refresh_token") || "";
+  if (!savedRefresh) return "";
+  if (refreshingTokenPromise) return refreshingTokenPromise;
+
+  refreshingTokenPromise = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/token/refresh/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh: savedRefresh }),
+      });
+      if (!res.ok) return "";
+      const json = await res.json();
+      const nextAccess = json.access || json.access_token || "";
+      if (nextAccess) {
+        accessToken.value = nextAccess;
+        localStorage.setItem("access_token", nextAccess);
+        if (json.refresh) {
+          localStorage.setItem("refresh_token", json.refresh);
+        }
+      }
+      return nextAccess;
+    } catch {
+      return "";
+    } finally {
+      refreshingTokenPromise = null;
+    }
+  })();
+
+  return refreshingTokenPromise;
+}
+
+async function apiRequest(path, options = {}, { includeAuth = true, tokenOverride = "", _retried = false } = {}) {
   const headers = { "Content-Type": "application/json" };
   const effectiveToken = tokenOverride || accessToken.value;
   if (includeAuth && effectiveToken) {
@@ -184,6 +283,13 @@ async function apiRequest(path, options = {}, { includeAuth = true, tokenOverrid
       ...(options.headers || {}),
     },
   });
+
+  if (response.status === 401 && includeAuth && !_retried && !tokenOverride) {
+    const refreshed = await tryRefreshAccessToken();
+    if (refreshed) {
+      return apiRequest(path, options, { includeAuth, tokenOverride: refreshed, _retried: true });
+    }
+  }
 
   let data = {};
   try {
@@ -262,6 +368,9 @@ async function handleGoogleCredentialResponse(response) {
       hydrateUserIdentity(data.user);
     }
 
+    // Track CompleteRegistration for newly registered users (deduplicated with backend CAPI)
+    trackCompleteRegistration(data);
+
     activeTab.value = "dashboard";
     await loadAllPanelData(token);
   } catch (err) {
@@ -320,7 +429,9 @@ async function loadOrders(tokenOverride = "") {
 
 async function loadWalletHistory(tokenOverride = "") {
   const data = await apiRequest("/wallet/transactions/", {}, { includeAuth: true, tokenOverride });
-  walletHistory.value = Array.isArray(data) ? data : data.results || [];
+  const rows = Array.isArray(data) ? data : data.results || [];
+  walletHistory.value = rows;
+  trackCompletedDeposits(rows);
 }
 
 async function loadAllPanelData(tokenOverride = "") {

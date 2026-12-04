@@ -17,6 +17,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .capi import extract_phone_from_note, send_meta_capi_event
 from .models import (
     Order,
     Service,
@@ -35,6 +36,13 @@ from .serializers import (
 from .services import SMMProviderClient
 
 logger = logging.getLogger(__name__)
+
+
+def _get_client_ip(request) -> str | None:
+    forwarded_for = request.META.get("HTTP_X_FORWARDED_FOR", "")
+    if forwarded_for:
+        return forwarded_for.split(",")[0].strip()
+    return request.META.get("REMOTE_ADDR")
 
 
 def _generate_unique_username(email: str) -> str:
@@ -96,6 +104,7 @@ def google_login(request):
     first_name = name_parts[0][:150] if name_parts else ""
     last_name = name_parts[1][:150] if len(name_parts) > 1 else ""
 
+    is_new_user = False
     with transaction.atomic():
         user = User.objects.select_for_update().filter(email__iexact=email).first()
         if user is None:
@@ -108,6 +117,7 @@ def google_login(request):
             )
             user.set_unusable_password()
             user.save(update_fields=["password"])
+            is_new_user = True
         else:
             updated_fields = []
             if first_name and not user.first_name:
@@ -119,12 +129,28 @@ def google_login(request):
             if updated_fields:
                 user.save(update_fields=updated_fields)
 
+    registration_event_id = None
+    if is_new_user:
+        registration_event_id = f"reg_{user.id}"
+        send_meta_capi_event(
+            event_name="CompleteRegistration",
+            event_id=registration_event_id,
+            email=user.email,
+            phone=getattr(user, "phone", None),
+            client_ip=_get_client_ip(request),
+            user_agent=request.META.get("HTTP_USER_AGENT"),
+            fbp=request.COOKIES.get("_fbp"),
+            fbc=request.COOKIES.get("_fbc"),
+        )
+
     refresh = RefreshToken.for_user(user)
     resolved_full_name = f"{user.first_name} {user.last_name}".strip()
     return Response(
         {
             "access": str(refresh.access_token),
             "refresh": str(refresh),
+            "is_new_user": is_new_user,
+            "meta_event_id": registration_event_id,
             "user": {
                 "id": user.id,
                 "username": user.username,
@@ -360,6 +386,7 @@ def azampay_webhook(request):
     if tx_status not in {"success", "completed", "approved"}:
         return Response({"detail": "Ignored non-success status"}, status=status.HTTP_200_OK)
 
+    purchase_payload = None
     with transaction.atomic():
         try:
             tx = WalletTransaction.objects.select_for_update().get(
@@ -379,5 +406,22 @@ def azampay_webhook(request):
         tx.balance_after = user.wallet_balance
         tx.status = WalletTransaction.Status.COMPLETED
         tx.save(update_fields=["balance_after", "status"])
+
+        purchase_payload = {
+            "event_id": f"pay_{tx.reference}",
+            "email": user.email,
+            "phone": getattr(user, "phone", None) or extract_phone_from_note(tx.note),
+            "value": tx.amount,
+        }
+
+    if purchase_payload:
+        send_meta_capi_event(
+            event_name="Purchase",
+            event_id=purchase_payload["event_id"],
+            email=purchase_payload["email"],
+            phone=purchase_payload["phone"],
+            value=purchase_payload["value"],
+            currency="TZS",
+        )
 
     return Response({"detail": "Wallet credited successfully"}, status=status.HTTP_200_OK)

@@ -8,6 +8,7 @@ const GOOGLE_CLIENT_ID = (
 ).trim();
 
 const activeTab = ref("dashboard");
+const mobileMenuOpen = ref(false);
 const accessToken = ref(localStorage.getItem("access_token") || "");
 const user = ref({
   id: null,
@@ -57,13 +58,13 @@ const successMsg = ref("");
 const selectedCategory = ref("All");
 const selectedServiceId = ref("");
 const orderLink = ref("");
-const orderQuantity = ref(100);
+const orderQuantity = ref(500);
 const placingOrder = ref(false);
 
-// Add Funds (AzamPay) state
+// Add Funds (AzamPay) state — Yas (Tigo), Halotel, Airtel pekee (bila M-Pesa)
 const depositAmount = ref("5000");
 const depositPhone = ref("");
-const depositProvider = ref("Mpesa");
+const depositProvider = ref("Tigo");
 const initiatingDeposit = ref(false);
 
 const googleButtonEl = ref(null);
@@ -87,6 +88,27 @@ const filteredServices = computed(() => {
 const selectedService = computed(() =>
   services.value.find((s) => String(s.id) === String(selectedServiceId.value)) || null
 );
+
+function formatPackagePrice(service, qty) {
+  if (!service) return "0.00";
+  const rate = parseFloat(service.effective_rate_per_1000 ?? service.rate_per_1000 ?? 0);
+  if (!Number.isFinite(rate) || rate <= 0) return "0.00";
+  return ((qty / 1000) * rate).toFixed(2);
+}
+
+const packagePresets = computed(() => {
+  if (!selectedService.value) return [];
+  const minQty = Number(selectedService.value.min_quantity || 1);
+  const maxQty = Number(selectedService.value.max_quantity || 100000);
+  const baseQuantities = [500, 1000, 2500, 5000];
+  return baseQuantities
+    .filter((qty) => qty >= minQty && qty <= maxQty)
+    .map((qty) => ({
+      quantity: qty,
+      price: formatPackagePrice(selectedService.value, qty),
+      label: qty === 500 ? "Starter Pack" : qty === 1000 ? "Popular Pack" : qty === 2500 ? "Pro Pack" : "VIP Pack",
+    }));
+});
 
 const estimatedCharge = computed(() => {
   if (!selectedService.value) return "0.00";
@@ -113,9 +135,18 @@ const activeOrdersCount = computed(() => {
 
 const recentOrders = computed(() => orders.value.slice(0, 5));
 
+function openTab(tabName) {
+  activeTab.value = tabName;
+  mobileMenuOpen.value = false;
+}
+
 function clearAlerts() {
   errorMsg.value = "";
   successMsg.value = "";
+}
+
+function selectPackagePreset(qty) {
+  orderQuantity.value = qty;
 }
 
 function hydrateUserIdentity(payload) {
@@ -173,6 +204,7 @@ async function resetSessionState(message = "") {
   accessToken.value = "";
   localStorage.removeItem("access_token");
   localStorage.removeItem("refresh_token");
+  mobileMenuOpen.value = false;
   orders.value = [];
   walletHistory.value = [];
   user.value = {
@@ -315,6 +347,16 @@ async function loadAllPanelData(tokenOverride = "") {
   }
 }
 
+async function refreshBalanceAndHistory() {
+  clearAlerts();
+  try {
+    await Promise.all([loadProfile(), loadWalletHistory()]);
+    successMsg.value = "Salio limesasishwa.";
+  } catch (err) {
+    errorMsg.value = err.message;
+  }
+}
+
 async function submitOrder() {
   clearAlerts();
   if (!selectedServiceId.value || !orderLink.value.trim()) {
@@ -339,7 +381,7 @@ async function submitOrder() {
     orderLink.value = "";
     successMsg.value = "Oda imetumwa na kuanza kuchakatwa!";
     await loadOrders();
-    activeTab.value = "orders";
+    openTab("orders");
   } catch (err) {
     errorMsg.value = err.message;
   } finally {
@@ -350,7 +392,7 @@ async function submitOrder() {
 async function submitDeposit() {
   clearAlerts();
   if (!depositPhone.value.trim()) {
-    errorMsg.value = "Weka namba ya simu (mfano 2557XXXXXXXX).";
+    errorMsg.value = "Weka namba ya simu ya Yas (Tigo), Halotel, au Airtel (mfano 071XXXXXXX).";
     return;
   }
 
@@ -365,7 +407,7 @@ async function submitDeposit() {
       }),
     });
 
-    successMsg.value = `USSD Push imetumwa (${data.reference}). Thibitisha PIN kwenye simu yako.`;
+    successMsg.value = `USSD Push imetumwa (${data.reference}). Thibitisha PIN kwenye simu yako kisha bofya Refresh Balance.`;
     await loadWalletHistory();
   } catch (err) {
     errorMsg.value = err.message;
@@ -424,11 +466,32 @@ function logout() {
   resetSessionState("");
 }
 
+// Auto-detect Yas (Tigo), Halotel, au Airtel kutoka namba ya simu
+watch(depositPhone, (raw) => {
+  const digits = String(raw || "").replace(/\D/g, "");
+  const local = digits.startsWith("255") ? digits.slice(3) : digits.startsWith("0") ? digits.slice(1) : digits;
+  if (/^(71|65|67)/.test(local)) {
+    depositProvider.value = "Tigo";
+  } else if (/^(62|63|61)/.test(local)) {
+    depositProvider.value = "HaloPesa";
+  } else if (/^(68|69|78|73)/.test(local)) {
+    depositProvider.value = "Airtel";
+  }
+});
+
 watch(selectedCategory, () => {
   if (filteredServices.value.length > 0) {
     selectedServiceId.value = String(filteredServices.value[0].id);
   } else {
     selectedServiceId.value = "";
+  }
+});
+
+watch(selectedService, (srv) => {
+  if (!srv) return;
+  const minQty = Number(srv.min_quantity || 1);
+  if (Number(orderQuantity.value) < minQty) {
+    orderQuantity.value = Math.max(500, minQty);
   }
 });
 
@@ -455,9 +518,9 @@ onMounted(async () => {
   <!-- Login Screen when not authenticated -->
   <div
     v-if="!accessToken"
-    class="min-h-screen flex items-center justify-center bg-[#faf9f5] px-4 text-[#111827]"
+    class="min-h-screen flex items-center justify-center bg-[#faf9f5] px-4 py-8 text-[#111827]"
   >
-    <div class="w-full max-w-md bg-white rounded-2xl border border-gray-200/80 p-8 shadow-sm text-center space-y-6">
+    <div class="w-full max-w-md bg-white rounded-2xl border border-gray-200/80 p-6 sm:p-8 shadow-sm text-center space-y-6">
       <div class="flex items-center justify-center gap-3">
         <div class="w-11 h-11 rounded-xl bg-[#073b22] text-[#f5b81c] font-extrabold flex items-center justify-center text-xl">
           B
@@ -492,31 +555,82 @@ onMounted(async () => {
     </div>
   </div>
 
-  <!-- Authenticated Dashboard Layout -->
-  <div v-else class="min-h-screen flex bg-[#faf9f5] text-[#111827] font-sans">
-    <!-- Left Sidebar -->
-    <aside class="w-64 shrink-0 bg-[#073b22] text-white flex flex-col justify-between min-h-screen">
+  <!-- Authenticated Responsive Layout -->
+  <div v-else class="min-h-screen flex flex-col md:flex-row bg-[#faf9f5] text-[#111827] font-sans">
+    <!-- Mobile Top Bar (Phones & Small Screens) -->
+    <header class="md:hidden sticky top-0 z-30 bg-[#073b22] text-white px-4 py-3 flex items-center justify-between border-b border-white/10">
+      <div class="flex items-center gap-2.5">
+        <button
+          type="button"
+          @click="mobileMenuOpen = !mobileMenuOpen"
+          aria-label="Toggle Menu"
+          class="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/15 flex items-center justify-center text-lg font-bold cursor-pointer"
+        >
+          {{ mobileMenuOpen ? "✕" : "☰" }}
+        </button>
+        <div class="leading-tight">
+          <div class="text-sm font-extrabold tracking-tight">
+            boost<span class="text-[#34d399]">mediatz</span>
+          </div>
+          <div class="text-[10px] font-bold text-[#f5b81c]">
+            TZS {{ user.wallet_balance }}
+          </div>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        @click="openTab('add-funds')"
+        class="px-3 py-1.5 rounded-lg bg-[#f5b81c] text-[#073b22] font-bold text-xs cursor-pointer"
+      >
+        + Add funds
+      </button>
+    </header>
+
+    <!-- Mobile Backdrop -->
+    <div
+      v-if="mobileMenuOpen"
+      @click="mobileMenuOpen = false"
+      class="md:hidden fixed inset-0 z-40 bg-black/50"
+    ></div>
+
+    <!-- Sidebar (Slide-out Drawer on Mobile, Fixed Column on Desktop) -->
+    <aside
+      :class="[
+        'fixed md:static inset-y-0 left-0 z-50 w-64 shrink-0 bg-[#073b22] text-white flex flex-col justify-between min-h-screen transition-transform duration-200 ease-out',
+        mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
+      ]"
+    >
       <div>
         <!-- Brand Header -->
-        <div class="px-5 py-5 border-b border-white/10 flex items-center gap-3">
-          <div class="w-9 h-9 rounded-lg bg-[#f5b81c] text-[#073b22] font-extrabold flex items-center justify-center text-lg">
-            B
-          </div>
-          <div>
-            <div class="text-base font-bold leading-tight tracking-tight">
-              boost<span class="text-[#34d399]">mediatz</span>
+        <div class="px-5 py-5 border-b border-white/10 flex items-center justify-between">
+          <div class="flex items-center gap-3">
+            <div class="w-9 h-9 rounded-lg bg-[#f5b81c] text-[#073b22] font-extrabold flex items-center justify-center text-lg">
+              B
             </div>
-            <div class="text-[10px] uppercase tracking-widest text-emerald-200/80">
-              NO #1 SMM PANEL
+            <div>
+              <div class="text-base font-bold leading-tight tracking-tight">
+                boost<span class="text-[#34d399]">mediatz</span>
+              </div>
+              <div class="text-[10px] uppercase tracking-widest text-emerald-200/80">
+                NO #1 SMM PANEL
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            @click="mobileMenuOpen = false"
+            class="md:hidden text-emerald-100/80 hover:text-white text-sm px-2 py-1 cursor-pointer"
+          >
+            ✕
+          </button>
         </div>
 
         <!-- Navigation -->
         <nav class="px-3 py-4 space-y-1 text-sm">
           <button
             type="button"
-            @click="activeTab = 'dashboard'"
+            @click="openTab('dashboard')"
             :class="[
               'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
               activeTab === 'dashboard'
@@ -532,7 +646,7 @@ onMounted(async () => {
 
           <button
             type="button"
-            @click="activeTab = 'new-order'"
+            @click="openTab('new-order')"
             :class="[
               'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
               activeTab === 'new-order'
@@ -548,7 +662,7 @@ onMounted(async () => {
 
           <button
             type="button"
-            @click="activeTab = 'services'"
+            @click="openTab('services')"
             :class="[
               'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
               activeTab === 'services'
@@ -564,7 +678,7 @@ onMounted(async () => {
 
           <button
             type="button"
-            @click="activeTab = 'orders'"
+            @click="openTab('orders')"
             :class="[
               'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
               activeTab === 'orders'
@@ -580,7 +694,7 @@ onMounted(async () => {
 
           <button
             type="button"
-            @click="activeTab = 'add-funds'"
+            @click="openTab('add-funds')"
             :class="[
               'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
               activeTab === 'add-funds'
@@ -599,7 +713,7 @@ onMounted(async () => {
 
           <button
             type="button"
-            @click="activeTab = 'support'"
+            @click="openTab('support')"
             :class="[
               'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
               activeTab === 'support'
@@ -616,7 +730,7 @@ onMounted(async () => {
 
           <button
             type="button"
-            @click="activeTab = 'settings'"
+            @click="openTab('settings')"
             :class="[
               'w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg font-medium transition text-left cursor-pointer',
               activeTab === 'settings'
@@ -638,12 +752,12 @@ onMounted(async () => {
           <div class="text-[11px] font-semibold tracking-wider uppercase text-emerald-200/80">
             WALLET BALANCE
           </div>
-          <div class="mt-1 text-2xl font-extrabold text-[#f5b81c]">
+          <div class="mt-1 text-xl sm:text-2xl font-extrabold text-[#f5b81c]">
             TZS {{ user.wallet_balance }}
           </div>
           <button
             type="button"
-            @click="activeTab = 'add-funds'"
+            @click="openTab('add-funds')"
             class="mt-3 w-full py-2.5 px-4 rounded-lg bg-[#f5b81c] hover:bg-[#e5aa12] text-[#073b22] font-bold text-sm transition cursor-pointer"
           >
             Add funds
@@ -653,36 +767,36 @@ onMounted(async () => {
     </aside>
 
     <!-- Main Content Area -->
-    <main class="flex-1 px-8 py-7 max-w-6xl">
+    <main class="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-5 sm:py-7 max-w-6xl">
       <!-- Feedback Banners -->
       <div
         v-if="errorMsg"
-        class="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center justify-between"
+        class="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs sm:text-sm text-red-700 flex items-center justify-between gap-3"
       >
         <span>{{ errorMsg }}</span>
-        <button type="button" @click="errorMsg = ''" class="text-xs font-bold underline cursor-pointer">
+        <button type="button" @click="errorMsg = ''" class="text-xs font-bold underline cursor-pointer shrink-0">
           Close
         </button>
       </div>
 
       <div
         v-if="successMsg"
-        class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex items-center justify-between"
+        class="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm text-emerald-800 flex items-center justify-between gap-3"
       >
         <span>{{ successMsg }}</span>
-        <button type="button" @click="successMsg = ''" class="text-xs font-bold underline cursor-pointer">
+        <button type="button" @click="successMsg = ''" class="text-xs font-bold underline cursor-pointer shrink-0">
           Close
         </button>
       </div>
 
       <!-- DASHBOARD TAB -->
       <section v-if="activeTab === 'dashboard'" class="space-y-5">
-        <div class="flex flex-wrap items-center justify-between gap-4 mb-2">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
           <div>
-            <h1 class="text-2xl font-bold text-gray-900">
+            <h1 class="text-xl sm:text-2xl font-bold text-gray-900">
               Hi, {{ user.username || "member" }}
             </h1>
-            <p class="text-sm text-gray-500 mt-0.5">
+            <p class="text-xs sm:text-sm text-gray-500 mt-0.5">
               Here's what's happening with your account
             </p>
           </div>
@@ -697,74 +811,74 @@ onMounted(async () => {
         </div>
 
         <!-- 4 Stat Cards -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div class="bg-white rounded-xl border border-gray-200/80 p-5 shadow-2xs">
-            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-gray-500">
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div class="bg-white rounded-xl border border-gray-200/80 p-4 sm:p-5 shadow-2xs">
+            <div class="flex items-center justify-between text-[10px] sm:text-[11px] font-semibold tracking-wider uppercase text-gray-500">
               <span>WALLET BALANCE</span>
               <span class="text-emerald-700">👛</span>
             </div>
-            <div class="mt-3 text-2xl font-bold text-gray-900">
+            <div class="mt-2.5 sm:mt-3 text-lg sm:text-2xl font-bold text-gray-900 break-words">
               TZS {{ user.wallet_balance }}
             </div>
           </div>
 
-          <div class="bg-white rounded-xl border border-gray-200/80 p-5 shadow-2xs">
-            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-gray-500">
+          <div class="bg-white rounded-xl border border-gray-200/80 p-4 sm:p-5 shadow-2xs">
+            <div class="flex items-center justify-between text-[10px] sm:text-[11px] font-semibold tracking-wider uppercase text-gray-500">
               <span>TOTAL SPENT</span>
               <span class="text-emerald-700">↗</span>
             </div>
-            <div class="mt-3 text-2xl font-bold text-gray-900">
+            <div class="mt-2.5 sm:mt-3 text-lg sm:text-2xl font-bold text-gray-900 break-words">
               TZS {{ totalSpent }}
             </div>
           </div>
 
-          <div class="bg-white rounded-xl border border-gray-200/80 p-5 shadow-2xs">
-            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-gray-500">
+          <div class="bg-white rounded-xl border border-gray-200/80 p-4 sm:p-5 shadow-2xs">
+            <div class="flex items-center justify-between text-[10px] sm:text-[11px] font-semibold tracking-wider uppercase text-gray-500">
               <span>TOTAL ORDERS</span>
               <span class="text-emerald-700">☰</span>
             </div>
-            <div class="mt-3 text-2xl font-bold text-gray-900">
+            <div class="mt-2.5 sm:mt-3 text-lg sm:text-2xl font-bold text-gray-900">
               {{ orders.length }}
             </div>
           </div>
 
-          <div class="bg-white rounded-xl border border-gray-200/80 p-5 shadow-2xs">
-            <div class="flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase text-gray-500">
+          <div class="bg-white rounded-xl border border-gray-200/80 p-4 sm:p-5 shadow-2xs">
+            <div class="flex items-center justify-between text-[10px] sm:text-[11px] font-semibold tracking-wider uppercase text-gray-500">
               <span>ACTIVE ORDERS</span>
               <span class="text-emerald-700">◔</span>
             </div>
-            <div class="mt-3 text-2xl font-bold text-gray-900">
+            <div class="mt-2.5 sm:mt-3 text-lg sm:text-2xl font-bold text-gray-900">
               {{ activeOrdersCount }}
             </div>
           </div>
         </div>
 
         <!-- 3 Quick Action Cards -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
           <button
             type="button"
-            @click="activeTab = 'new-order'"
+            @click="openTab('new-order')"
             class="bg-white hover:bg-emerald-50/40 rounded-xl border border-gray-200/80 p-4 flex items-center gap-3.5 text-left transition cursor-pointer"
           >
-            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">+</div>
+            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold shrink-0">+</div>
             <span class="font-semibold text-gray-800 text-sm">New order</span>
           </button>
 
           <button
             type="button"
-            @click="activeTab = 'add-funds'"
+            @click="openTab('add-funds')"
             class="bg-white hover:bg-emerald-50/40 rounded-xl border border-gray-200/80 p-4 flex items-center gap-3.5 text-left transition cursor-pointer"
           >
-            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">💳</div>
+            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold shrink-0">💳</div>
             <span class="font-semibold text-gray-800 text-sm">Add funds</span>
           </button>
 
           <button
             type="button"
-            @click="activeTab = 'support'"
+            @click="openTab('support')"
             class="bg-white hover:bg-emerald-50/40 rounded-xl border border-gray-200/80 p-4 flex items-center gap-3.5 text-left transition cursor-pointer"
           >
-            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">🎧</div>
+            <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold shrink-0">🎧</div>
             <span class="font-semibold text-gray-800 text-sm">Support</span>
           </button>
         </div>
@@ -775,7 +889,7 @@ onMounted(async () => {
             <h2 class="text-base font-bold text-gray-900">Recent orders</h2>
             <button
               type="button"
-              @click="activeTab = 'orders'"
+              @click="openTab('orders')"
               class="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
             >
               View all
@@ -784,21 +898,21 @@ onMounted(async () => {
 
           <div
             v-if="recentOrders.length === 0"
-            class="bg-white rounded-xl border border-gray-200/80 py-14 px-6 text-center"
+            class="bg-white rounded-xl border border-gray-200/80 py-12 px-6 text-center"
           >
             <div class="mx-auto w-9 h-9 rounded-full border border-gray-300 text-gray-400 flex items-center justify-center mb-3">✓</div>
             <p class="text-sm font-medium text-gray-600 mb-4">No orders yet</p>
             <button
               type="button"
-              @click="activeTab = 'new-order'"
+              @click="openTab('new-order')"
               class="px-5 py-2.5 rounded-lg bg-[#0b5332] hover:bg-[#083f26] text-white text-xs font-semibold transition cursor-pointer"
             >
               New order
             </button>
           </div>
 
-          <div v-else class="bg-white rounded-xl border border-gray-200/80 overflow-hidden">
-            <table class="w-full text-left text-sm">
+          <div v-else class="bg-white rounded-xl border border-gray-200/80 overflow-x-auto">
+            <table class="w-full min-w-[540px] text-left text-sm">
               <thead class="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
                 <tr>
                   <th class="py-3 px-4">ID</th>
@@ -826,8 +940,8 @@ onMounted(async () => {
       <section v-else-if="activeTab === 'settings'" class="space-y-6">
         <div class="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 class="text-2xl font-bold text-gray-900">Settings</h1>
-            <p class="text-sm text-gray-500 mt-0.5">
+            <h1 class="text-xl sm:text-2xl font-bold text-gray-900">Settings</h1>
+            <p class="text-xs sm:text-sm text-gray-500 mt-0.5">
               Profile, currency, notifications and security
             </p>
           </div>
@@ -842,7 +956,7 @@ onMounted(async () => {
         </div>
 
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <div class="lg:col-span-6 bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs">
+          <div class="lg:col-span-6 bg-white rounded-2xl border border-gray-200/80 p-5 sm:p-6 shadow-2xs">
             <div class="flex items-center gap-2 text-base font-bold text-gray-900 mb-5">
               <span class="text-emerald-700">👤</span>
               <h2>Profile</h2>
@@ -914,17 +1028,17 @@ onMounted(async () => {
           </div>
 
           <div class="lg:col-span-6 space-y-6">
-            <div class="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs">
+            <div class="bg-white rounded-2xl border border-gray-200/80 p-5 sm:p-6 shadow-2xs">
               <h2 class="text-base font-bold text-gray-900 mb-4">Notifications</h2>
 
               <div class="divide-y divide-gray-100 text-sm">
-                <div class="py-3 flex items-center justify-between">
+                <div class="py-3 flex items-center justify-between gap-3">
                   <span class="text-gray-700">Order status updates</span>
                   <button
                     type="button"
                     @click="notifications.orderStatusUpdates = !notifications.orderStatusUpdates"
                     :class="[
-                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center',
+                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center shrink-0',
                       notifications.orderStatusUpdates ? 'bg-[#0b5332] justify-end' : 'bg-gray-300 justify-start',
                     ]"
                   >
@@ -932,13 +1046,13 @@ onMounted(async () => {
                   </button>
                 </div>
 
-                <div class="py-3 flex items-center justify-between">
+                <div class="py-3 flex items-center justify-between gap-3">
                   <span class="text-gray-700">Payment &amp; deposit alerts</span>
                   <button
                     type="button"
                     @click="notifications.paymentDepositAlerts = !notifications.paymentDepositAlerts"
                     :class="[
-                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center',
+                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center shrink-0',
                       notifications.paymentDepositAlerts ? 'bg-[#0b5332] justify-end' : 'bg-gray-300 justify-start',
                     ]"
                   >
@@ -946,13 +1060,13 @@ onMounted(async () => {
                   </button>
                 </div>
 
-                <div class="py-3 flex items-center justify-between">
+                <div class="py-3 flex items-center justify-between gap-3">
                   <span class="text-gray-700">Support ticket replies</span>
                   <button
                     type="button"
                     @click="notifications.supportTicketReplies = !notifications.supportTicketReplies"
                     :class="[
-                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center',
+                      'w-11 h-6 rounded-full transition p-0.5 cursor-pointer flex items-center shrink-0',
                       notifications.supportTicketReplies ? 'bg-[#0b5332] justify-end' : 'bg-gray-300 justify-start',
                     ]"
                   >
@@ -962,7 +1076,7 @@ onMounted(async () => {
               </div>
             </div>
 
-            <div class="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs">
+            <div class="bg-white rounded-2xl border border-gray-200/80 p-5 sm:p-6 shadow-2xs">
               <div class="flex items-center gap-2 text-base font-bold text-gray-900 mb-4">
                 <span class="text-emerald-700">🔑</span>
                 <h2>Security</h2>
@@ -996,7 +1110,7 @@ onMounted(async () => {
               </form>
             </div>
 
-            <div class="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs space-y-4">
+            <div class="bg-white rounded-2xl border border-gray-200/80 p-5 sm:p-6 shadow-2xs space-y-4">
               <div>
                 <h2 class="text-base font-bold text-gray-900">API access</h2>
                 <p class="text-xs text-gray-500 mt-0.5">
@@ -1009,13 +1123,13 @@ onMounted(async () => {
                   :type="apiKeyVisible ? 'text' : 'password'"
                   v-model="userApiKey"
                   placeholder="Generate or paste API key"
-                  class="flex-1 rounded-lg border border-gray-300 px-3.5 py-2 text-sm text-gray-700"
+                  class="flex-1 min-w-0 rounded-lg border border-gray-300 px-3.5 py-2 text-sm text-gray-700"
                 />
                 <button
                   type="button"
                   @click="apiKeyVisible = !apiKeyVisible"
                   title="Toggle visibility"
-                  class="w-9 h-9 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
+                  class="w-9 h-9 shrink-0 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
                 >
                   👁
                 </button>
@@ -1023,7 +1137,7 @@ onMounted(async () => {
                   type="button"
                   @click="regenerateApiKey"
                   title="Generate API key"
-                  class="w-9 h-9 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
+                  class="w-9 h-9 shrink-0 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
                 >
                   ↻
                 </button>
@@ -1031,7 +1145,7 @@ onMounted(async () => {
                   type="button"
                   @click="copyText(userApiKey, 'API Key imenakiliwa')"
                   title="Copy API key"
-                  class="w-9 h-9 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
+                  class="w-9 h-9 shrink-0 rounded-lg border border-gray-300 hover:bg-gray-50 flex items-center justify-center text-sm cursor-pointer"
                 >
                   📋
                 </button>
@@ -1049,12 +1163,12 @@ onMounted(async () => {
                     :value="referralLink"
                     type="text"
                     readonly
-                    class="flex-1 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-gray-600"
+                    class="flex-1 min-w-0 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs text-gray-600"
                   />
                   <button
                     type="button"
                     @click="copyText(referralLink, 'Referral link imenakiliwa')"
-                    class="w-9 h-9 rounded-lg border border-emerald-200 bg-white hover:bg-emerald-50 flex items-center justify-center text-sm cursor-pointer"
+                    class="w-9 h-9 shrink-0 rounded-lg border border-emerald-200 bg-white hover:bg-emerald-50 flex items-center justify-center text-sm cursor-pointer"
                   >
                     📋
                   </button>
@@ -1066,7 +1180,7 @@ onMounted(async () => {
       </section>
 
       <!-- NEW ORDER TAB -->
-      <section v-else-if="activeTab === 'new-order'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-6">
+      <section v-else-if="activeTab === 'new-order'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6">
         <h2 class="text-lg font-bold text-gray-900 mb-4">New Order</h2>
         <form @submit.prevent="submitOrder" class="space-y-4">
           <div>
@@ -1086,9 +1200,38 @@ onMounted(async () => {
               class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm bg-white"
             >
               <option v-for="s in filteredServices" :key="s.id" :value="String(s.id)">
-                {{ s.name }} — TZS {{ s.effective_rate_per_1000 ?? s.rate_per_1000 }} / 1000
+                {{ s.name }} — 500 @ TZS {{ formatPackagePrice(s, 500) }} | 1,000 @ TZS {{ formatPackagePrice(s, 1000) }}
               </option>
             </select>
+          </div>
+
+          <!-- Vifurushi vya Haraka (Package Presets) -->
+          <div v-if="packagePresets.length > 0" class="space-y-2">
+            <label class="block text-xs font-semibold text-gray-700">Chagua Kifurushi (Packages)</label>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <button
+                v-for="pkg in packagePresets"
+                :key="pkg.quantity"
+                type="button"
+                @click="selectPackagePreset(pkg.quantity)"
+                :class="[
+                  'rounded-xl border p-3 text-left transition cursor-pointer',
+                  Number(orderQuantity) === pkg.quantity
+                    ? 'border-[#0b5332] bg-emerald-50 ring-1 ring-[#0b5332]'
+                    : 'border-gray-200 bg-white hover:border-emerald-400',
+                ]"
+              >
+                <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                  {{ pkg.label }}
+                </div>
+                <div class="text-sm font-extrabold text-gray-900 mt-0.5">
+                  {{ pkg.quantity.toLocaleString() }}
+                </div>
+                <div class="text-xs font-bold text-[#0b5332] mt-1">
+                  TZS {{ Number(pkg.price).toLocaleString() }}
+                </div>
+              </button>
+            </div>
           </div>
 
           <div>
@@ -1107,7 +1250,8 @@ onMounted(async () => {
             <input
               v-model.number="orderQuantity"
               type="number"
-              min="1"
+              :min="selectedService?.min_quantity || 1"
+              :max="selectedService?.max_quantity || 100000"
               required
               class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
             />
@@ -1129,9 +1273,9 @@ onMounted(async () => {
       </section>
 
       <!-- SERVICES TAB -->
-      <section v-else-if="activeTab === 'services'" class="bg-white rounded-xl border border-gray-200/80 p-6">
+      <section v-else-if="activeTab === 'services'" class="bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6">
         <div class="flex items-center justify-between mb-4">
-          <h2 class="text-lg font-bold text-gray-900">Available Services</h2>
+          <h2 class="text-lg font-bold text-gray-900">Available Services &amp; Packages</h2>
           <button
             type="button"
             @click="loadServices"
@@ -1142,14 +1286,15 @@ onMounted(async () => {
         </div>
 
         <div class="overflow-x-auto">
-          <table class="w-full text-left text-sm">
+          <table class="w-full min-w-[600px] text-left text-sm">
             <thead class="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
               <tr>
                 <th class="py-3 px-4">ID</th>
                 <th class="py-3 px-4">Category</th>
                 <th class="py-3 px-4">Service</th>
-                <th class="py-3 px-4">Rate / 1000</th>
-                <th class="py-3 px-4">Min / Max</th>
+                <th class="py-3 px-4">500 Pack</th>
+                <th class="py-3 px-4">1,000 Pack</th>
+                <th class="py-3 px-4">Action</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-gray-100">
@@ -1157,8 +1302,17 @@ onMounted(async () => {
                 <td class="py-3 px-4">#{{ s.id }}</td>
                 <td class="py-3 px-4">{{ s.category || "General" }}</td>
                 <td class="py-3 px-4 font-medium">{{ s.name }}</td>
-                <td class="py-3 px-4">TZS {{ s.effective_rate_per_1000 ?? s.rate_per_1000 }}</td>
-                <td class="py-3 px-4">{{ s.min_quantity }} / {{ s.max_quantity }}</td>
+                <td class="py-3 px-4 font-semibold text-emerald-800">TZS {{ formatPackagePrice(s, 500) }}</td>
+                <td class="py-3 px-4 font-semibold text-emerald-800">TZS {{ formatPackagePrice(s, 1000) }}</td>
+                <td class="py-3 px-4">
+                  <button
+                    type="button"
+                    @click="selectedServiceId = String(s.id); orderQuantity = 500; openTab('new-order')"
+                    class="px-3 py-1.5 rounded-lg bg-[#0b5332] hover:bg-[#083f26] text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Order
+                  </button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -1166,7 +1320,7 @@ onMounted(async () => {
       </section>
 
       <!-- ORDERS TAB -->
-      <section v-else-if="activeTab === 'orders'" class="bg-white rounded-xl border border-gray-200/80 p-6">
+      <section v-else-if="activeTab === 'orders'" class="bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6">
         <div class="flex items-center justify-between mb-4">
           <h2 class="text-lg font-bold text-gray-900">All Orders</h2>
           <button
@@ -1179,7 +1333,7 @@ onMounted(async () => {
         </div>
 
         <div class="overflow-x-auto">
-          <table class="w-full text-left text-sm">
+          <table class="w-full min-w-[640px] text-left text-sm">
             <thead class="bg-gray-50 border-b border-gray-200 text-xs uppercase text-gray-500">
               <tr>
                 <th class="py-3 px-4">Order ID</th>
@@ -1204,13 +1358,22 @@ onMounted(async () => {
         </div>
       </section>
 
-      <!-- ADD FUNDS TAB -->
-      <section v-else-if="activeTab === 'add-funds'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-6 space-y-6">
-        <div>
-          <h2 class="text-lg font-bold text-gray-900">Add Funds (AzamPay USSD Push)</h2>
-          <p class="text-xs text-gray-500 mt-1">
-            Lipia kupitia M-Pesa, Mixx by Yas / Tigo Pesa, Airtel Money, au HaloPesa.
-          </p>
+      <!-- ADD FUNDS TAB (Yas / Tigo, Halotel, Airtel pekee — bila M-Pesa) -->
+      <section v-else-if="activeTab === 'add-funds'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6 space-y-6">
+        <div class="flex items-start justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-bold text-gray-900">Add Funds (AzamPay USSD Push)</h2>
+            <p class="text-xs text-gray-500 mt-1">
+              Lipia kupitia Mixx by Yas (Tigo Pesa), HaloPesa (Halotel), au Airtel Money.
+            </p>
+          </div>
+          <button
+            type="button"
+            @click="refreshBalanceAndHistory"
+            class="px-3 py-1.5 rounded-lg border border-gray-300 text-xs font-semibold hover:bg-gray-50 cursor-pointer shrink-0"
+          >
+            Refresh Balance
+          </button>
         </div>
 
         <form @submit.prevent="submitDeposit" class="space-y-4">
@@ -1220,10 +1383,9 @@ onMounted(async () => {
               v-model="depositProvider"
               class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm bg-white"
             >
-              <option value="Mpesa">M-Pesa</option>
               <option value="Tigo">Mixx by Yas / Tigo Pesa</option>
+              <option value="HaloPesa">HaloPesa (Halotel)</option>
               <option value="Airtel">Airtel Money</option>
-              <option value="HaloPesa">HaloPesa</option>
             </select>
           </div>
 
@@ -1233,13 +1395,51 @@ onMounted(async () => {
               v-model="depositPhone"
               type="text"
               required
-              placeholder="2557XXXXXXXX"
+              placeholder="071XXXXXXX / 062XXXXXXX / 068XXXXXXX"
               class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
             />
           </div>
 
           <div>
             <label class="block text-xs font-semibold text-gray-700 mb-1.5">Amount (TZS)</label>
+            <div class="grid grid-cols-3 gap-2 mb-2">
+              <button
+                type="button"
+                @click="depositAmount = '5000'"
+                :class="[
+                  'py-2 rounded-lg border text-xs font-bold cursor-pointer',
+                  String(depositAmount) === '5000'
+                    ? 'border-[#0b5332] bg-emerald-50 text-[#0b5332]'
+                    : 'border-gray-200 text-gray-700 hover:bg-gray-50',
+                ]"
+              >
+                TZS 5,000
+              </button>
+              <button
+                type="button"
+                @click="depositAmount = '10000'"
+                :class="[
+                  'py-2 rounded-lg border text-xs font-bold cursor-pointer',
+                  String(depositAmount) === '10000'
+                    ? 'border-[#0b5332] bg-emerald-50 text-[#0b5332]'
+                    : 'border-gray-200 text-gray-700 hover:bg-gray-50',
+                ]"
+              >
+                TZS 10,000
+              </button>
+              <button
+                type="button"
+                @click="depositAmount = '25000'"
+                :class="[
+                  'py-2 rounded-lg border text-xs font-bold cursor-pointer',
+                  String(depositAmount) === '25000'
+                    ? 'border-[#0b5332] bg-emerald-50 text-[#0b5332]'
+                    : 'border-gray-200 text-gray-700 hover:bg-gray-50',
+                ]"
+              >
+                TZS 25,000
+              </button>
+            </div>
             <input
               v-model="depositAmount"
               type="number"
@@ -1261,7 +1461,7 @@ onMounted(async () => {
       </section>
 
       <!-- SUPPORT TAB -->
-      <section v-else-if="activeTab === 'support'" class="bg-white rounded-xl border border-gray-200/80 p-6">
+      <section v-else-if="activeTab === 'support'" class="bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6">
         <h2 class="text-lg font-bold text-gray-900 mb-2">Support — boostmediatz</h2>
         <p class="text-sm text-gray-600">
           Kwa msaada wa oda au malipo kwenye boostmediatz, wasiliana na timu ya usaidizi.

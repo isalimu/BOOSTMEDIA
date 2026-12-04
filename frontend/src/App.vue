@@ -1723,11 +1723,51 @@ onBeforeUnmount(() => {
       </section>
 
       <!-- SUPPORT TAB -->
-      <section v-else-if="activeTab === 'support'" class="bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6">
-        <h2 class="text-lg font-bold text-gray-900 mb-2">Support — boostmediatz</h2>
-        <p class="text-sm text-gray-600">
-          Kwa msaada wa oda au malipo kwenye boostmediatz, wasiliana na timu ya usaidizi.
-        </p>
+      <section v-else-if="activeTab === 'support'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6 space-y-4">
+        <div>
+          <h2 class="text-lg font-bold text-gray-900">Support — boostmediatz</h2>
+          <p class="text-sm text-gray-600 mt-1">
+            Kwa msaada wa haraka kuhusu oda, salio, au malipo kwenye boostmediatz, bofya namba iliyo hapa chini kupiga simu moja kwa moja:
+          </p>
+        </div>
+
+        <div class="rounded-xl bg-[#f4f9f6] border border-emerald-200 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+              PIGA SIMU MOJA KWA MOJA
+            </div>
+            <a
+              href="tel:0658055265"
+              class="inline-block text-lg font-extrabold text-[#0b5332] hover:underline mt-0.5"
+            >
+              0658055265
+            </a>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <a
+              href="tel:0658055265"
+              class="px-4 py-2 rounded-lg bg-[#0b5332] hover:bg-[#083f26] text-white text-xs font-semibold transition"
+            >
+              Piga 0658055265
+            </a>
+            <a
+              href="https://wa.me/255658055265"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="px-4 py-2 rounded-lg bg-[#f5b81c] hover:bg-[#e5aa12] text-[#073b22] text-xs font-bold transition"
+            >
+              WhatsApp
+            </a>
+            <button
+              type="button"
+              @click="copyText('0658055265', 'Namba 0658055265 imenakiliwa')"
+              class="px-4 py-2 rounded-lg border border-emerald-700 text-[#0b5332] hover:bg-emerald-50 text-xs font-semibold transition cursor-pointer"
+            >
+              Nakili
+            </button>
+          </div>
+        </div>
       </section>
     </main>
   </div>

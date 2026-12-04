@@ -81,6 +81,7 @@ const initiatingDeposit = ref(false);
 const googleButtonEl = ref(null);
 let googleInitialized = false;
 let refreshingTokenPromise = null;
+let tokenKeepAliveTimer = null;
 
 const TRACKED_PURCHASE_STORAGE_KEY = "boostmediatz_tracked_purchases_v1";
 
@@ -407,10 +408,22 @@ async function resetSessionState(message = "") {
   userApiKey.value = "";
   referralCode.value = "";
   activeTab.value = "dashboard";
-  if (message) {
-    errorMsg.value = message;
-  }
+  errorMsg.value = message || "";
   await initGoogleSignIn();
+}
+
+async function refreshSessionSilently() {
+  if (!accessToken.value) return;
+  const nextToken = await tryRefreshAccessToken();
+  if (!nextToken) {
+    try {
+      await loadProfile(accessToken.value);
+    } catch (err) {
+      if (err?.status === 401) {
+        await resetSessionState("");
+      }
+    }
+  }
 }
 
 async function handleGoogleCredentialResponse(response) {
@@ -525,7 +538,7 @@ async function loadAllPanelData(tokenOverride = "") {
     await Promise.all([loadOrders(activeAuthToken), loadWalletHistory(activeAuthToken)]);
   } catch (err) {
     if (err?.status === 401) {
-      await resetSessionState("Session imeisha au token si sahihi. Ingia tena.");
+      await resetSessionState("");
       return;
     }
     errorMsg.value = err.message;
@@ -695,6 +708,7 @@ watch(selectedService, (srv) => {
 onMounted(async () => {
   window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
   window.addEventListener("appinstalled", handleAppInstalled);
+  tokenKeepAliveTimer = setInterval(refreshSessionSilently, 15 * 60 * 1000);
 
   const saved = localStorage.getItem("boostmediatz_prefs");
   if (saved) {
@@ -716,6 +730,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
   window.removeEventListener("appinstalled", handleAppInstalled);
+  if (tokenKeepAliveTimer) {
+    clearInterval(tokenKeepAliveTimer);
+    tokenKeepAliveTimer = null;
+  }
 });
 </script>
 

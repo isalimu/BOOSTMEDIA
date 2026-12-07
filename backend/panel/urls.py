@@ -5,12 +5,16 @@ from .views import (
     ServiceListView,
     WalletHistoryView,
     azampay_webhook,
+    credential_login,
     current_user_profile,
     google_login,
     initiate_wallet_deposit,
+    register_user,
 )
 
 urlpatterns = [
+    path("auth/login/", credential_login, name="credential-login"),
+    path("auth/register/", register_user, name="register-user"),
     path("auth/google/", google_login, name="google-login"),
     path("auth/me/", current_user_profile, name="current-user-profile"),
     path("services/", ServiceListView.as_view(), name="service-list"),

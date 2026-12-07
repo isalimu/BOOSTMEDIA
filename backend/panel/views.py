@@ -4,6 +4,7 @@ import re
 import uuid
 from decimal import Decimal
 
+from django.contrib.auth import authenticate
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.shortcuts import get_object_or_404
@@ -54,6 +55,129 @@ def _generate_unique_username(email: str) -> str:
         candidate = f"{base[:16]}_{counter}"
         counter += 1
     return candidate
+
+
+def _build_auth_response(
+    user,
+    is_new_user: bool = False,
+    meta_event_id: str | None = None,
+    http_status=status.HTTP_200_OK,
+):
+    refresh = RefreshToken.for_user(user)
+    resolved_full_name = f"{user.first_name} {user.last_name}".strip()
+    return Response(
+        {
+            "access": str(refresh.access_token),
+            "refresh": str(refresh),
+            "is_new_user": is_new_user,
+            "meta_event_id": meta_event_id,
+            "user": {
+                "id": user.id,
+                "username": user.username,
+                "email": user.email,
+                "full_name": resolved_full_name,
+                "phone": getattr(user, "phone", "") or "",
+                "wallet_balance": str(user.wallet_balance),
+            },
+        },
+        status=http_status,
+    )
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def register_user(request):
+    raw_username = str(request.data.get("username") or "").strip()
+    email = str(request.data.get("email") or "").strip().lower()
+    phone = str(request.data.get("phone") or "").strip()
+    password = str(request.data.get("password") or "")
+
+    if not raw_username:
+        return Response({"detail": "Username inahitajika."}, status=status.HTTP_400_BAD_REQUEST)
+    if len(password) < 6:
+        return Response({"detail": "Password iwe na herufi angalau 6."}, status=status.HTTP_400_BAD_REQUEST)
+
+    if User.objects.filter(username__iexact=raw_username).exists():
+        return Response(
+            {"detail": "Username tayari inatumika. Chagua nyingine."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if email and User.objects.filter(email__iexact=email).exists():
+        return Response(
+            {"detail": "Email tayari imesajiliwa. Tumia Ingia (Sign In)."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    with transaction.atomic():
+        user = User.objects.create_user(
+            username=raw_username,
+            email=email,
+            password=password,
+        )
+        if phone and hasattr(user, "phone"):
+            user.phone = phone
+            user.save(update_fields=["phone"])
+
+    registration_event_id = f"reg_{user.id}"
+    send_meta_capi_event(
+        event_name="CompleteRegistration",
+        event_id=registration_event_id,
+        email=user.email or None,
+        phone=getattr(user, "phone", None) or phone or None,
+        client_ip=_get_client_ip(request),
+        user_agent=request.META.get("HTTP_USER_AGENT"),
+        fbp=request.COOKIES.get("_fbp"),
+        fbc=request.COOKIES.get("_fbc"),
+    )
+
+    return _build_auth_response(
+        user=user,
+        is_new_user=True,
+        meta_event_id=registration_event_id,
+        http_status=status.HTTP_201_CREATED,
+    )
+
+
+@api_view(["POST"])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def credential_login(request):
+    identifier = str(request.data.get("username") or request.data.get("email") or "").strip()
+    password = str(request.data.get("password") or "")
+
+    if not identifier or not password:
+        return Response(
+            {"detail": "Weka username/email na password."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    user = None
+    if "@" in identifier:
+        matched = User.objects.filter(email__iexact=identifier).first()
+        if matched:
+            user = authenticate(request, username=matched.username, password=password)
+    else:
+        matched = User.objects.filter(username__iexact=identifier).first()
+        lookup_username = matched.username if matched else identifier
+        user = authenticate(request, username=lookup_username, password=password)
+
+    if user is None:
+        return Response(
+            {"detail": "Username/email au password si sahihi."},
+            status=status.HTTP_401_UNAUTHORIZED,
+        )
+
+    if not user.is_active:
+        return Response({"detail": "Akaunti hii imefungwa."}, status=status.HTTP_403_FORBIDDEN)
+
+    return _build_auth_response(
+        user=user,
+        is_new_user=False,
+        meta_event_id=None,
+        http_status=status.HTTP_200_OK,
+    )
 
 
 @api_view(["POST"])
@@ -143,23 +267,11 @@ def google_login(request):
             fbc=request.COOKIES.get("_fbc"),
         )
 
-    refresh = RefreshToken.for_user(user)
-    resolved_full_name = f"{user.first_name} {user.last_name}".strip()
-    return Response(
-        {
-            "access": str(refresh.access_token),
-            "refresh": str(refresh),
-            "is_new_user": is_new_user,
-            "meta_event_id": registration_event_id,
-            "user": {
-                "id": user.id,
-                "username": user.username,
-                "email": user.email,
-                "full_name": resolved_full_name,
-                "wallet_balance": str(user.wallet_balance),
-            },
-        },
-        status=status.HTTP_200_OK,
+    return _build_auth_response(
+        user=user,
+        is_new_user=is_new_user,
+        meta_event_id=registration_event_id,
+        http_status=status.HTTP_200_OK,
     )
 
 
@@ -173,6 +285,7 @@ def current_user_profile(request):
             "username": request.user.username,
             "email": request.user.email,
             "full_name": full_name,
+            "phone": getattr(request.user, "phone", "") or "",
             "wallet_balance": str(request.user.wallet_balance),
         },
         status=status.HTTP_200_OK,

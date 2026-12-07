@@ -23,6 +23,15 @@ const user = ref({
   wallet_balance: "0.00",
 });
 
+// Auth form state (Sign Up & Sign In kwa Username/Email + Password)
+const authMode = ref("register"); // "register" | "login"
+const authIdentifier = ref("");
+const authUsername = ref("");
+const authEmail = ref("");
+const authPhone = ref("");
+const authPassword = ref("");
+const submittingCredentials = ref(false);
+
 // PWA install state
 const deferredInstallPrompt = ref(null);
 const canInstallApp = ref(false);
@@ -54,7 +63,7 @@ const userApiKey = ref("");
 const referralCode = ref("");
 
 const referralLink = computed(() => {
-  return referralCode.value ? `https://boostmediatz.com/auth?ref=${referralCode.value}` : "";
+  return referralCode.value ? `https://boostmediatz.online/?ref=${referralCode.value}` : "";
 });
 
 // Panel data state
@@ -114,8 +123,9 @@ function fireMetaEvent(eventName, params = {}, eventId = "") {
 }
 
 function trackCompleteRegistration(data) {
-  if (!data?.is_new_user || !data?.meta_event_id) return;
-  fireMetaEvent("CompleteRegistration", {}, String(data.meta_event_id));
+  if (!data?.is_new_user) return;
+  const eventId = data?.meta_event_id ? String(data.meta_event_id) : data?.user?.id ? `reg_${data.user.id}` : "";
+  fireMetaEvent("CompleteRegistration", {}, eventId);
 }
 
 function trackCompletedDeposits(transactions) {
@@ -166,6 +176,28 @@ const filteredServices = computed(() => {
 const selectedService = computed(() =>
   services.value.find((s) => String(s.id) === String(selectedServiceId.value)) || null
 );
+
+const linkGuideText = computed(() => {
+  const srv = selectedService.value;
+  const text = `${srv?.category || ""} ${srv?.name || ""}`.toLowerCase();
+
+  if (text.includes("follower") || text.includes("subscriber") || text.includes("member")) {
+    return {
+      placeholder: "https://www.instagram.com/username/",
+      tip: "Huduma ya akaunti/channel: nenda kwenye Profile au Channel → bofya vitone/Share → Copy link (akaunti iwe Public).",
+    };
+  }
+  if (text.includes("view") || text.includes("watch") || text.includes("reel") || text.includes("video")) {
+    return {
+      placeholder: "https://www.instagram.com/reel/CODE/ au https://www.tiktok.com/@user/video/ID",
+      tip: "Huduma ya video/reel/post: fungua video au post yenyewe → bofya Share → Copy link (sio link ya profile).",
+    };
+  }
+  return {
+    placeholder: "https://www.instagram.com/p/CODE/ au https://www.instagram.com/username/",
+    tip: "Bofya Share au alama ya nukta tatu kwenye post au profile husika → Copy link → paste hapa (hakikisha ni Public).",
+  };
+});
 
 function getEffectiveRatePer1000(service) {
   if (!service) return BASE_PER_1000_MIN_TZS;
@@ -426,6 +458,77 @@ async function refreshSessionSilently() {
   }
 }
 
+async function completeAuthenticatedSession(data) {
+  const token = data.access || data.access_token || "";
+  if (!token) {
+    throw new Error("Token haikupatikana kutoka kwenye server.");
+  }
+
+  accessToken.value = token;
+  localStorage.setItem("access_token", token);
+  if (data.refresh) {
+    localStorage.setItem("refresh_token", data.refresh);
+  }
+  if (data.user) {
+    hydrateUserIdentity(data.user);
+  }
+
+  trackCompleteRegistration(data);
+
+  activeTab.value = "dashboard";
+  await loadAllPanelData(token);
+}
+
+async function submitCredentialAuth() {
+  clearAlerts();
+  submittingCredentials.value = true;
+  try {
+    if (authMode.value === "login") {
+      if (!authIdentifier.value.trim() || !authPassword.value) {
+        errorMsg.value = "Weka username au email na password.";
+        return;
+      }
+      const data = await apiRequest(
+        "/auth/login/",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            username: authIdentifier.value.trim(),
+            password: authPassword.value,
+          }),
+        },
+        { includeAuth: false }
+      );
+      authPassword.value = "";
+      await completeAuthenticatedSession(data);
+    } else {
+      if (!authUsername.value.trim() || !authPassword.value) {
+        errorMsg.value = "Weka username na password mpya.";
+        return;
+      }
+      const data = await apiRequest(
+        "/auth/register/",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            username: authUsername.value.trim(),
+            email: authEmail.value.trim(),
+            phone: authPhone.value.trim(),
+            password: authPassword.value,
+          }),
+        },
+        { includeAuth: false }
+      );
+      authPassword.value = "";
+      await completeAuthenticatedSession(data);
+    }
+  } catch (err) {
+    errorMsg.value = err.message || "Imeshindikana kuingia au kujisajili.";
+  } finally {
+    submittingCredentials.value = false;
+  }
+}
+
 async function handleGoogleCredentialResponse(response) {
   clearAlerts();
   if (!response?.credential) {
@@ -444,24 +547,7 @@ async function handleGoogleCredentialResponse(response) {
       { includeAuth: false }
     );
 
-    const token = data.access || data.access_token || "";
-    if (!token) {
-      throw new Error("Token haikupatikana kutoka kwenye server.");
-    }
-
-    accessToken.value = token;
-    localStorage.setItem("access_token", token);
-    if (data.refresh) {
-      localStorage.setItem("refresh_token", data.refresh);
-    }
-    if (data.user) {
-      hydrateUserIdentity(data.user);
-    }
-
-    trackCompleteRegistration(data);
-
-    activeTab.value = "dashboard";
-    await loadAllPanelData(token);
+    await completeAuthenticatedSession(data);
   } catch (err) {
     await resetSessionState(err.message || "Imeshindikana kuthibitisha Google login.");
   } finally {
@@ -738,12 +824,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- Login Screen when not authenticated -->
+  <!-- Login & Sign Up Screen when not authenticated -->
   <div
     v-if="!accessToken"
     class="min-h-screen flex items-center justify-center bg-[#faf9f5] px-4 py-8 text-[#111827]"
   >
-    <div class="w-full max-w-md bg-white rounded-2xl border border-gray-200/80 p-6 sm:p-8 shadow-sm text-center space-y-6">
+    <div class="w-full max-w-md bg-white rounded-2xl border border-gray-200/80 p-6 sm:p-8 shadow-sm text-center space-y-5">
       <div class="flex items-center justify-center gap-3">
         <div class="w-11 h-11 rounded-xl bg-[#073b22] text-[#f5b81c] font-extrabold flex items-center justify-center text-xl">
           B
@@ -753,15 +839,15 @@ onBeforeUnmount(() => {
             boost<span class="text-[#115233]">mediatz</span>
           </div>
           <div class="text-[10px] uppercase tracking-widest text-gray-500 font-semibold">
-            NO #1 SMM PANEL
+            NO #1 SMM PANEL • TUNAANZIA 5,000 TU
           </div>
         </div>
       </div>
 
       <div>
         <h1 class="text-xl font-bold text-gray-900">Karibu boostmediatz</h1>
-        <p class="text-sm text-gray-500 mt-1">
-          Ingia na akaunti yako ya Google kuendelea kwenye dashibodi.
+        <p class="text-xs sm:text-sm text-gray-500 mt-1">
+          Jisajili au ingia kwa kutumia <strong>Username &amp; Password</strong> au <strong>Google</strong>.
         </p>
       </div>
 
@@ -770,6 +856,125 @@ onBeforeUnmount(() => {
         class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700"
       >
         {{ errorMsg }}
+      </div>
+
+      <!-- Sign Up & Sign In Tabs (Username / Password) -->
+      <div class="space-y-3 text-left">
+        <div class="grid grid-cols-2 rounded-xl bg-gray-100 p-1 text-xs font-bold">
+          <button
+            type="button"
+            @click="authMode = 'register'; clearAlerts()"
+            :class="[
+              'py-2 rounded-lg transition cursor-pointer',
+              authMode === 'register' ? 'bg-[#073b22] text-white' : 'text-gray-600',
+            ]"
+          >
+            Jisajili (Sign Up)
+          </button>
+          <button
+            type="button"
+            @click="authMode = 'login'; clearAlerts()"
+            :class="[
+              'py-2 rounded-lg transition cursor-pointer',
+              authMode === 'login' ? 'bg-[#073b22] text-white' : 'text-gray-600',
+            ]"
+          >
+            Ingia (Sign In)
+          </button>
+        </div>
+
+        <!-- Register Form -->
+        <form v-if="authMode === 'register'" @submit.prevent="submitCredentialAuth" class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1">Username *</label>
+            <input
+              v-model="authUsername"
+              type="text"
+              required
+              placeholder="mfano: juma_tz"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1">Namba ya Simu (hiyari)</label>
+            <input
+              v-model="authPhone"
+              type="tel"
+              placeholder="071XXXXXXX"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1">Email (hiyari)</label>
+            <input
+              v-model="authEmail"
+              type="email"
+              placeholder="juma@example.com"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1">Password *</label>
+            <input
+              v-model="authPassword"
+              type="password"
+              required
+              minlength="6"
+              placeholder="Tengeneza password (herufi 6+)"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <button
+            type="submit"
+            :disabled="submittingCredentials"
+            class="w-full py-3 px-4 rounded-xl bg-[#f5b81c] hover:bg-[#e5aa12] text-[#073b22] font-extrabold text-sm transition cursor-pointer disabled:opacity-60"
+          >
+            {{ submittingCredentials ? "Inasajili akaunti..." : "Jisajili Sasa — Fungua Akaunti" }}
+          </button>
+        </form>
+
+        <!-- Login Form -->
+        <form v-else @submit.prevent="submitCredentialAuth" class="space-y-3">
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1">Username au Email *</label>
+            <input
+              v-model="authIdentifier"
+              type="text"
+              required
+              placeholder="mfano: juma_tz au juma@gmail.com"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-gray-700 mb-1">Password *</label>
+            <input
+              v-model="authPassword"
+              type="password"
+              required
+              placeholder="Weka password yako"
+              class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
+
+          <button
+            type="submit"
+            :disabled="submittingCredentials"
+            class="w-full py-3 px-4 rounded-xl bg-[#0b5332] hover:bg-[#083f26] text-white font-bold text-sm transition cursor-pointer disabled:opacity-60"
+          >
+            {{ submittingCredentials ? "Inaingia..." : "Ingia Kwenye Dashibodi" }}
+          </button>
+        </form>
+      </div>
+
+      <div class="relative flex items-center py-0.5">
+        <div class="flex-grow border-t border-gray-200"></div>
+        <span class="px-3 text-[11px] uppercase tracking-wider text-gray-400">au jisajili / ingia na google</span>
+        <div class="flex-grow border-t border-gray-200"></div>
       </div>
 
       <div class="flex justify-center">
@@ -784,6 +989,11 @@ onBeforeUnmount(() => {
       >
         Install App
       </button>
+
+      <div class="pt-2 border-t border-gray-100 text-[11px] text-gray-500">
+        Msaada wa haraka:
+        <a href="tel:0658055265" class="font-bold text-[#0b5332] underline">0658055265</a>
+      </div>
     </div>
   </div>
 
@@ -1442,8 +1652,8 @@ onBeforeUnmount(() => {
       </section>
 
       <!-- NEW ORDER TAB -->
-      <section v-else-if="activeTab === 'new-order'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6">
-        <h2 class="text-lg font-bold text-gray-900 mb-4">New Order</h2>
+      <section v-else-if="activeTab === 'new-order'" class="max-w-2xl bg-white rounded-xl border border-gray-200/80 p-5 sm:p-6 space-y-5">
+        <h2 class="text-lg font-bold text-gray-900">New Order</h2>
         <form @submit.prevent="submitOrder" class="space-y-4">
           <div>
             <label class="block text-xs font-semibold text-gray-700 mb-1.5">Category</label>
@@ -1502,9 +1712,12 @@ onBeforeUnmount(() => {
               v-model="orderLink"
               type="url"
               required
-              placeholder="https://www.instagram.com/username/"
+              :placeholder="linkGuideText.placeholder"
               class="w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm"
             />
+            <p class="mt-1.5 text-[11px] leading-relaxed text-gray-500">
+              {{ linkGuideText.tip }}
+            </p>
           </div>
 
           <div>
@@ -1532,6 +1745,13 @@ onBeforeUnmount(() => {
             {{ placingOrder ? "Submitting order..." : "Submit order" }}
           </button>
         </form>
+
+        <!-- Mwongozo wa Kucopy Link -->
+        <div class="rounded-xl bg-[#faf9f5] border border-gray-200 p-4 space-y-2 text-xs text-gray-600">
+          <div class="font-bold text-gray-900">Namna ya Kucopy Link Sahihi:</div>
+          <p>• <strong>Post / Reel / Video:</strong> Fungua post au video husika → bofya <em>Share</em> (au <em>•••</em>) → <em>Copy link</em>.</p>
+          <p>• <strong>Profile / Channel / Group:</strong> Fungua ukurasa mkuu wa profile/channel → <em>Copy profile URL</em> / <em>Invite link</em> (akaunti iwe Public).</p>
+        </div>
       </section>
 
       <!-- SERVICES TAB -->
